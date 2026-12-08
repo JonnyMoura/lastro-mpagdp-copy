@@ -39,11 +39,8 @@ def embed_texts(texts, timeout=60):
     return embeddings
 
 
-def embed_query(question, timeout=15):
-    """Embeds a single question at request time. Short timeout on purpose --
-    this is one short string, not a multi-thousand-token generation, so it
-    must fail fast rather than hang the request the way ragQuery.py's
-    generation call intentionally allows up to 480s."""
+def embed_query(question, timeout=60):
+    """Embeds a single question, allowing Ollama to load the model on cold start."""
     return embed_texts([question], timeout=timeout)[0]
 
 
