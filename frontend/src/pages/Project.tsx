@@ -1,145 +1,325 @@
-import { useEffect, useState, useRef, useLayoutEffect } from "react";
-import { useParams, useNavigate } from "react-router-dom";
-import { BiArrowBack } from "react-icons/bi";
+import { useEffect, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+
 import { getProject, getSuggestions } from "../requests/requests";
-import ProjectBlock from "../components/ProjectBlock";
-import VideoSection from "../components/VideoSection";
-import ProjectFooter from "../components/ProjectFooter";
 import LoadingState from "../components/LoadingState";
+import PageHeader, { PAGE_SHELL } from "../components/PageHeader";
+import VideoCover from "../components/VideoCover";
 import { useContentReady } from "../composables/usePageTransition";
-import gsap from "gsap";
+import { useAsk } from "../composables/useAsk";
+import { useVimeoMeta } from "../composables/useVimeoMeta";
+import { categoryColor } from "../data/categories";
+import { STATIC_PROJECTS, STATIC_SUGGESTIONS } from "../data/staticProjects";
 
 const suggestionsLoadingMessages = [
   ["A", "gerar", "sugestões..."],
   ["A", "procurar", "projectos", "relacionados..."],
 ];
 
+const ASK_ABOUT_PROJECT = [
+  "Do mesmo autor",
+  "Mesmo local de gravação",
+  "Projeto de categoria semelhante",
+  "Vídeos com instrumentos parecidos",
+];
+
+const PER_PAGE = 4;
+
+const has = (v?: string | null): v is string => !!v && v.trim() !== "";
+const normalize = (t: string) =>
+  t
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+
+function formatDate(dateString: string): string {
+  const date = new Date(dateString);
+  if (isNaN(date.getTime())) return dateString;
+  const day = String(date.getDate()).padStart(2, "0");
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  return `${day}-${month}-${date.getFullYear()}`;
+}
+
+const capitalise = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+function themesOf(p: Project): string[] {
+  if (!has(p.keywords)) return [];
+  const exclude = new Set<string>();
+  [p.title, p.author, p.location, p.municipality, p.district, p.region]
+    .filter(has)
+    .forEach((f) => f.split(",").forEach((t) => exclude.add(normalize(t))));
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of p.keywords.split(",")) {
+    const k = raw.trim();
+    const n = normalize(k);
+    if (!k || exclude.has(n)) continue;
+    const stem = n.split(" ")[0].slice(0, 5);
+    if (seen.has(stem)) continue;
+    seen.add(stem);
+    out.push(k);
+    if (out.length === 6) break;
+  }
+  return out;
+}
+
+const SuggestionRow: React.FC<{ suggestion: Suggestion }> = ({
+  suggestion,
+}) => {
+  const [visible, setVisible] = useState(PER_PAGE);
+  const items = suggestion.projects.slice(0, visible);
+  const left = suggestion.projects.length - visible;
+
+  return (
+    <section className="border-t border-color-2/25 pt-9 pb-12 flex flex-col gap-5">
+      <h2 className="font-bold text-2xl md:text-[34px] leading-[1.1] tracking-[-0.025em] text-color-1">
+        {suggestion.description}
+      </h2>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {items.map((p) => (
+          <VideoCover
+            key={p.id}
+            id={String(p.id)}
+            title={p.title}
+            author={p.author}
+            category={p.category}
+            size="medium"
+          />
+        ))}
+      </div>
+      {left > 0 && (
+        <button
+          type="button"
+          onClick={() => setVisible((v) => v + PER_PAGE)}
+          className="self-start font-mono-regular text-xs uppercase tracking-[0.08em] text-color-2 hover:text-color-1 underline underline-offset-4 cursor-pointer"
+        >
+          Mostrar mais ({left} restantes)
+        </button>
+      )}
+    </section>
+  );
+};
+
 const Project: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { ask, canAsk } = useAsk();
   const [project, setProject] = useState<Project>();
   const [suggestions, setSuggestions] = useState<Suggestions>([]);
   const [isLoadingProject, setIsLoadingProject] = useState(true);
   const [isLoadingSuggestions, setIsLoadingSuggestions] = useState(true);
-  const [headerHeight, setHeaderHeight] = useState<number>(0);
-  const headerRef = useRef<HTMLDivElement>(null);
-  const suggestionsRef = useRef<HTMLDivElement>(null);
+  const { duration } = useVimeoMeta(id ?? "");
 
   useContentReady(!!project && !isLoadingProject);
 
   useEffect(() => {
-    if (id) {
-      // Load project first
-      setIsLoadingProject(true);
-      setIsLoadingSuggestions(true);
-      setProject(undefined);
-      setSuggestions([]);
+    if (!id) return;
+    setIsLoadingProject(true);
+    setIsLoadingSuggestions(true);
+    setProject(undefined);
+    setSuggestions([]);
 
-      getProject(id).then((res) => {
-        setProject(res as Project);
-        setIsLoadingProject(false);
-      });
-
-      // Load suggestions separately
-      getSuggestions(id).then((res) => {
-        setSuggestions(res as Suggestions);
-        setIsLoadingSuggestions(false);
-      });
+    const local = STATIC_PROJECTS[id];
+    if (local) {
+      setProject(local);
+      setIsLoadingProject(false);
+      setSuggestions(STATIC_SUGGESTIONS[id] ?? []);
+      setIsLoadingSuggestions(false);
+      return;
     }
+
+    getProject(id).then((res) => {
+      setProject(res as Project);
+      setIsLoadingProject(false);
+    });
+    getSuggestions(id).then((res) => {
+      setSuggestions(res as Suggestions);
+      setIsLoadingSuggestions(false);
+    });
   }, [id]);
 
-  useEffect(() => {
-    const observer = new ResizeObserver((entries) => {
-      entries.forEach((entry) => {
-        setHeaderHeight(entry.target.clientHeight);
-      });
-    });
+  if (!project || !id) return <div />;
 
-    if (headerRef.current) observer.observe(headerRef.current);
+  const color = categoryColor(project.category);
 
-    return () => observer.disconnect();
-  }, [project]);
+  const facts = [
+    ["Duração", duration],
+    ["Data", has(project.date) ? formatDate(project.date) : null],
+    [
+      "Região",
+      project.region || project.district || project.municipality || null,
+    ],
+  ].filter((f): f is [string, string] => has(f[1]));
 
-  useLayoutEffect(() => {
-    if (
-      !isLoadingSuggestions &&
-      suggestions.length > 0 &&
-      suggestionsRef.current
-    ) {
-      const blocks = suggestionsRef.current.querySelectorAll(
-        "[data-project-block]",
-      );
-      if (blocks.length === 0) return;
+  const details = (
+    [
+      ["Categoria", project.category],
+      ["Local", project.location],
+      [
+        "Instrumentos",
+        has(project.instruments) ? capitalise(project.instruments) : "",
+      ],
+      ["Direção", project.direction],
+      ["Som", project.sound],
+      ["Produção", project.production],
+      ["Apoio", project.support],
+      ["Assistência", project.assistance],
+      ["Pesquisa", project.research],
+    ] as [string, string | undefined][]
+  ).filter((d): d is [string, string] => has(d[1]));
 
-      const ctx = gsap.context(() => {
-        gsap.set(blocks, { opacity: 0, xPercent: 20 });
-
-        gsap.to(blocks, {
-          opacity: 1,
-          xPercent: 0,
-          duration: 1.2,
-          stagger: 0.25,
-          ease: "expo.out",
-        });
-      }, suggestionsRef.current);
-
-      return () => ctx.revert();
-    }
-  }, [isLoadingSuggestions, suggestions]);
-
-  if (!project) return <div />;
+  const shownRegion =
+    project.region || project.district || project.municipality;
+  const places = [
+    ...new Set([project.municipality, project.region].filter(has)),
+  ].filter((p) => p !== shownRegion);
+  const chips: [string, string][] = [
+    ...places.map((p) => ["Local", p] as [string, string]),
+    ...themesOf(project).map((t) => ["Tema", t] as [string, string]),
+  ];
 
   return (
-    <div className="grid-setup !py-[var(--menu-height)]">
-      <div>
-        <div
-          ref={headerRef}
-          className="sticky top-[var(--menu-height)] bg-color-bg z-2 py-3"
-        >
-          <div className="flex gap-3 mb-3 items-start">
-            <button
-              onClick={() => navigate("/explorar")}
-              className="text-2xl hover:opacity-70 transition-opacity cursor-pointer"
-              aria-label="Go back"
-            >
-              <BiArrowBack />
-            </button>
-            <div className="flex flex-col gap-1">
-              <h1 className="text-title-2">
-                {project.title == "" ? "Sem título registado" : project.title}
-              </h1>
-              <p className="text-note-1 opacity-55">
-                {project.author == "" ? "Sem autor registado" : project.author}
-              </p>
-            </div>
-          </div>
+    <div className={PAGE_SHELL}>
+      <PageHeader
+        label={
+          <button
+            type="button"
+            onClick={() => navigate("/explorar")}
+            className="uppercase tracking-[0.1em] hover:text-color-1 cursor-pointer"
+          >
+            ←&nbsp;&nbsp;Explorar
+          </button>
+        }
+        title={has(project.title) ? project.title : "Sem título registado"}
+        subtitle={
+          (has(project.category) || has(project.author)) && (
+            <>
+              {has(project.category) && (
+                <span style={{ color }}>{project.category}</span>
+              )}
+              {has(project.category) && has(project.author) && (
+                <span className="text-color-2"> · </span>
+              )}
+              {has(project.author) && (
+                <button
+                  type="button"
+                  onClick={() => ask(project.author)}
+                  disabled={!canAsk}
+                  className="inline p-0 text-color-1 hover:underline underline-offset-4 decoration-1 cursor-pointer disabled:cursor-wait"
+                >
+                  {project.author}
+                </button>
+              )}
+            </>
+          )
+        }
+        facts={facts}
+      />
 
-          <span className="block h-px w-full bg-color-1 opacity-50" />
-        </div>
+      <div className="w-full aspect-video bg-black">
+        <iframe
+          key={id}
+          src={`https://player.vimeo.com/video/${id}?chromecast=0&title=0&byline=0&portrait=0&color=F2F2F2`}
+          className="w-full h-full border-0 bg-black"
+          allow="autoplay; fullscreen; picture-in-picture"
+          title={project.title}
+        />
+      </div>
+      <div className="w-full h-2.5" style={{ backgroundColor: color }} />
 
-        <VideoSection project={project} />
-
-        {isLoadingSuggestions ? (
-          <LoadingState
-            messages={suggestionsLoadingMessages}
-            fullHeight={true}
-          />
-        ) : (
-          <div ref={suggestionsRef} className="overflow-x-clip">
-            {suggestions.map((suggestion, index) => (
-              <div key={index} data-project-block>
-                <ProjectBlock
-                  title={suggestion.description}
-                  projects={suggestion.projects}
-                  topOffset={headerHeight}
-                />
+      <section className="flex flex-col gap-10 pt-12 pb-14">
+        {details.length > 0 && (
+          <dl className="grid lg:grid-cols-2 lg:gap-x-14 [&>div:last-child]:border-b lg:[&>div:nth-last-child(-n+2)]:border-b">
+            {details.map(([label, value]) => (
+              <div
+                key={label}
+                className="flex gap-4 py-3.5 border-t border-color-2/25 border-b-color-2/25"
+              >
+                <dt className="w-[130px] md:w-[150px] shrink-0 pt-0.5 font-mono-regular text-[11px] uppercase tracking-[0.06em] text-color-2">
+                  {label}
+                </dt>
+                <dd className="flex-1 font-regular text-base leading-[1.4] text-color-1">
+                  <button
+                    type="button"
+                    onClick={() => ask(value)}
+                    disabled={!canAsk}
+                    className="inline p-0 text-left hover:underline underline-offset-[3px] decoration-1 cursor-pointer disabled:cursor-wait"
+                  >
+                    {value}
+                  </button>
+                </dd>
               </div>
             ))}
+          </dl>
+        )}
+
+        {chips.length > 0 && (
+          <div className="flex flex-col gap-3">
+            <span className="font-mono-regular text-[11px] uppercase tracking-[0.08em] text-color-2">
+              Pesquisar a partir daqui
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {chips.map(([kind, text]) => (
+                <button
+                  key={kind + text}
+                  type="button"
+                  onClick={() => ask(text)}
+                  disabled={!canAsk}
+                  className="group flex items-center gap-2.5 px-3 py-2 border border-color-1/40 hover:bg-color-1 hover:border-color-1 transition-colors duration-150 cursor-pointer disabled:cursor-wait"
+                >
+                  <span className="font-mono-regular text-[10px] uppercase tracking-[0.06em] text-color-2/70 group-hover:text-color-bg/60">
+                    {kind}
+                  </span>
+                  <span className="font-regular text-sm text-color-1 group-hover:text-color-bg">
+                    {text}
+                  </span>
+                  <span className="font-mono-regular text-[13px] text-color-1 group-hover:text-color-bg">
+                    →
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
-      </div>
+      </section>
 
-      <ProjectFooter currentProjectId={id} />
+      {isLoadingSuggestions ? (
+        <LoadingState
+          messages={suggestionsLoadingMessages}
+          fullHeight={false}
+        />
+      ) : (
+        suggestions
+          .filter((s) => s.projects && s.projects.length > 0)
+          .map((s, i) => <SuggestionRow key={i} suggestion={s} />)
+      )}
+
+      <section className="border-t border-color-2/25 pt-10 pb-6 flex flex-col gap-4">
+        <span className="font-mono-regular text-xs uppercase tracking-[0.1em] text-color-2">
+          Perguntar sobre este vídeo
+        </span>
+        <ul className="border-b border-color-2/25">
+          {ASK_ABOUT_PROJECT.map((q) => (
+            <li key={q} className="border-t border-color-2/25">
+              <button
+                type="button"
+                onClick={() => ask(q, id)}
+                disabled={!canAsk}
+                className="group w-full flex items-center gap-4 md:gap-6 py-4 text-left cursor-pointer disabled:cursor-wait"
+              >
+                <span className="flex-1 font-regular text-xl md:text-2xl leading-[1.35] tracking-[-0.01em] text-color-1 group-hover:underline underline-offset-4 decoration-1">
+                  {q}
+                </span>
+                <span className="font-mono-regular text-base text-color-1 transition-transform duration-150 group-hover:translate-x-1">
+                  →
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
     </div>
   );
 };

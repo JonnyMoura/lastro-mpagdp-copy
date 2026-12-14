@@ -16,6 +16,9 @@ interface Project {
   keywords: string;
   infoPool: string;
   created_at: string;
+  municipality?: string;
+  district?: string;
+  region?: string;
 }
 
 type Projects = Project[];
@@ -51,4 +54,20 @@ interface QueryResponse {
   descriptions: string[];
   results: Projects[];
   contextProject?: ContextProject;
+}
+
+interface AnswerVideo {
+  id: string;
+  title: string;
+  author: string;
+  category: string;
+  info: string;
+  label?: string;
+}
+
+interface Answer {
+  question: string;
+  paragraphs: string[];
+  videos: AnswerVideo[];
+  followUps: string[];
 }
