@@ -29,7 +29,7 @@ from ai.rag.ragQuery import build_exploration_prompt, generate_exploration_answe
 from ai.rag.setup import loadProjectRows
 from ai.rag.embeddings import load_chunk_index
 
-DEFAULT_MODELS = 'ollama=qwen3.8:27b,ollama=qwen3.6:35b,ollama=gpt-oss:20b'
+DEFAULT_MODELS = 'ollama=qwen3.8:27b'
 
 QUERIES = [
     ("Direct artist", "Quem e Dazkarieh?"),

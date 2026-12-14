@@ -3,6 +3,8 @@
 -> rate limiting setup using Flask-Limiter
 '''
 
+import os
+
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 
@@ -13,7 +15,8 @@ from flask_limiter.util import get_remote_address
 limiter = Limiter(
     key_func=get_remote_address,
     default_limits=["100 per minute", "5000 per hour"],
-    storage_uri="memory://",
+    # memory:// is per process; use e.g. redis://localhost:6379 with >1 worker
+    storage_uri=os.getenv("RATELIMIT_STORAGE_URI", "memory://"),
     strategy="moving-window"
 )
 

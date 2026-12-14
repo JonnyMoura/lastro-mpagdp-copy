@@ -3,7 +3,10 @@
 -> builds and caches the artist knowledge graph state used by the exploration RAG pipeline
 '''
 
+import os
+import re
 import threading
+from collections import Counter
 from dataclasses import dataclass
 
 from ai.rag.knowledgeGraph import (
@@ -85,6 +88,33 @@ def _drop_stale_chunks(chunk_vectors, chunk_meta, artist_relationships):
     return chunk_vectors[keep], [chunk_meta[i] for i in keep]
 
 
+_JUNK_CHUNK = re.compile(r'^\s*(instrumental - no lyrics|error: could not parse json|[\{\[]\s*$)', re.I)
+MIN_CHUNK_CHARS = int(os.getenv('MIN_CHUNK_CHARS', '80'))
+
+
+def _is_junk_chunk(text):
+    """Sentinels, pipeline errors, very short fragments and ASR repetition
+    loops ('e, e, e, ...'). They match short questions with inflated cosine
+    scores and crowd real passages out of the semantic top-k."""
+    text = (text or '').strip()
+    if len(text) < MIN_CHUNK_CHARS or _JUNK_CHUNK.match(text):
+        return True
+    tokens = re.findall(r'\w+', text.lower())
+    if len(tokens) >= 20:
+        most_common = Counter(tokens).most_common(1)[0][1]
+        if most_common / len(tokens) > 0.4:
+            return True
+    return False
+
+
+def _drop_junk_chunks(chunk_vectors, chunk_meta):
+    keep = [i for i, m in enumerate(chunk_meta) if not _is_junk_chunk(m.get('text'))]
+    if len(keep) == len(chunk_meta):
+        return chunk_vectors, chunk_meta
+    print(f"[RAG] ignoring {len(chunk_meta) - len(keep)} junk/short semantic chunks.")
+    return chunk_vectors[keep], [chunk_meta[i] for i in keep]
+
+
 def _build_state():
     data_rows = loadProjectRows()
 
@@ -97,6 +127,7 @@ def _build_state():
     chunk_vectors, chunk_meta = load_chunk_index()
     if chunk_vectors is not None:
         chunk_vectors, chunk_meta = _drop_stale_chunks(chunk_vectors, chunk_meta, artist_relationships)
+        chunk_vectors, chunk_meta = _drop_junk_chunks(chunk_vectors, chunk_meta)
 
     total_communities = sum(len(c) for c in community_hierarchy.values())
     print(
@@ -136,6 +167,9 @@ def rebuildRag(app):
         new_state = _build_state()
     with _lock:
         _state = new_state
+
+    from ai.rag.ragQuery import clear_answer_cache
+    clear_answer_cache()
 
 
 def getRagState():

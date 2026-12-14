@@ -23,6 +23,11 @@ SEARCHABLE_COLUMNS = [
 # Term Extraction Methods
 # ==================================================
 
+def _q(value):
+    """Normalizes a term for a single-quoted SQL literal: terms extracted from
+    queries may already be escaped ('') or not, so unescape then escape."""
+    return str(value).replace("''", "'").replace("'", "''")
+
 def extractTermsFromQuery(query):
     """
     Extract search terms wrapped in '% %' from SQL query.
@@ -124,11 +129,11 @@ def buildSingleTermFallback(term, dateFilter=None):
     queries = []
 
     for column in SEARCHABLE_COLUMNS:
-        baseQuery = f"SELECT * FROM projects WHERE {column} LIKE '%{term}%'"
+        baseQuery = f"SELECT * FROM projects WHERE {column} LIKE '%{_q(term)}%'"
 
         # Add date filter if provided
         if dateFilter:
-            baseQuery += f" AND date LIKE '%{dateFilter}%'"
+            baseQuery += f" AND date LIKE '%{_q(dateFilter)}%'"
 
         baseQuery += ";"
 
@@ -166,10 +171,10 @@ def buildKeywordsFallback(term, dateFilter=None):
     Returns:
         dict: Single query for keywords search
     """
-    query = f"SELECT * FROM projects WHERE keywords LIKE '%{term}%'"
+    query = f"SELECT * FROM projects WHERE keywords LIKE '%{_q(term)}%'"
 
     if dateFilter:
-        query += f" AND date LIKE '%{dateFilter}%'"
+        query += f" AND date LIKE '%{_q(dateFilter)}%'"
 
     query += ";"
 
@@ -192,13 +197,13 @@ def buildMultiTermFallback(terms, dateFilter=None):
         dict: Query joining all terms with OR
     """
     # Build OR conditions for all terms
-    conditions = [f"keywords LIKE '%{term}%'" for term in terms]
+    conditions = [f"keywords LIKE '%{_q(term)}%'" for term in terms]
     whereClause = " OR ".join(conditions)
 
     query = f"SELECT * FROM projects WHERE ({whereClause})"
 
     if dateFilter:
-        query += f" AND date LIKE '%{dateFilter}%'"
+        query += f" AND date LIKE '%{_q(dateFilter)}%'"
 
     query += ";"
 
@@ -233,13 +238,13 @@ def buildSplitWordsFallback(term, dateFilter=None, maxWords=5):
     words = words[:maxWords]
 
     # Build OR conditions for all words
-    conditions = [f"keywords LIKE '%{word}%'" for word in words]
+    conditions = [f"keywords LIKE '%{_q(word)}%'" for word in words]
     whereClause = " OR ".join(conditions)
 
     query = f"SELECT * FROM projects WHERE ({whereClause})"
 
     if dateFilter:
-        query += f" AND date LIKE '%{dateFilter}%'"
+        query += f" AND date LIKE '%{_q(dateFilter)}%'"
 
     query += ";"
 

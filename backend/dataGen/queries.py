@@ -5,14 +5,43 @@
 
 from database.setup import db, executeQueriesSQL, recordInteraction
 from database.models import serializeProjectMinimal
-from ai.llm.setup import queryLLM
+from ai.llm.setup import (
+    MODEL_NAME, OLLAMA_CHAT_URL, OLLAMA_KEEP_ALIVE, OLLAMA_NUM_CTX, queryLLM,
+)
 from dataGen.queryFallback import applyFallback
 import requests
 import random
+import logging
+import os
+import re
+import sqlite3
 
 # ==================================================
 # methods
 # ==================================================
+
+logger = logging.getLogger(__name__)
+
+CONTEXT_INTENT_SYSTEM_PROMPT = """Classify whether the user explicitly requests a comparison
+with the current project. Return exactly one label and nothing else:
+author-equal, author-different, category-equal, category-different,
+instruments-equal, instruments-different, location-equal, location-different,
+date-equal, date-different, or none-none.
+
+Use an equal/different label only for explicit comparison wording such as
+"same", "different", "similar", "another", or "like this". A plain artist,
+place, date, instrument, or search term must be none-none.
+
+Examples:
+"mais deste autor" -> author-equal
+"outro autor" -> author-different
+"mesma categoria" -> category-equal
+"noutro sítio" -> location-different
+"com os mesmos instrumentos" -> instruments-equal
+"fado" -> none-none
+"projetos em Viana do Castelo" -> none-none
+"""
+
 
 def detectContextualIntent(prompt):
     """
@@ -23,41 +52,55 @@ def detectContextualIntent(prompt):
     """
     try:
         response = requests.post(
-            'http://localhost:11434/api/generate',
+            OLLAMA_CHAT_URL,
             json={
-                'model': 'context-router-lastro',
-                'prompt': prompt,
+                'model': MODEL_NAME,
+                'messages': [
+                    {'role': 'system', 'content': CONTEXT_INTENT_SYSTEM_PROMPT},
+                    {'role': 'user', 'content': prompt},
+                ],
                 'stream': False,
-                'keep_alive': -1
+                'think': False,
+                'keep_alive': OLLAMA_KEEP_ALIVE,
+                'options': {
+                    'temperature': 0,
+                    'num_ctx': OLLAMA_NUM_CTX,
+                    'num_predict': 20,
+                },
             },
-            timeout=30
+            timeout=(10, int(os.getenv('OLLAMA_ROUTER_TIMEOUT_SECONDS', '300'))),
         )
-
-        if response.status_code == 200:
-            output = response.json().get('response', '').strip().lower()
-            #print(f"DEBUG: Router model output: '{output}'")
-
-            # Parse output format: "field-operator"
-            if '-' in output:
-                parts = output.split('-')
-                if len(parts) == 2:
-                    field, operator = parts
-
-                    # Validate field
-                    if field in ['category', 'author', 'location', 'date', 'instruments']:
-                        # Validate operator
-                        if operator in ['equal', 'different']:
-                            return (field, operator)
-                    elif field == 'none' and operator == 'none':
-                        return (None, None)
-
-            #print(f"DEBUG: Router model output invalid format: '{output}'")
-            return (None, None)
-    except Exception as e:
-        #print(f"DEBUG: Router model error: {e}")
+        response.raise_for_status()
+        payload = response.json()
+        output = payload.get('message', {}).get('content', '').strip().lower()
+    except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
+        logger.warning("Qwen contextual-intent classification failed: %s", exc)
         return (None, None)
 
-    return (None, None)
+    match = re.fullmatch(
+        r'(author|category|location|date|instruments)-(equal|different)|none-none',
+        output,
+    )
+    if not match:
+        logger.warning("Qwen returned an invalid contextual-intent label: %r", output)
+        return (None, None)
+    if output == 'none-none':
+        return (None, None)
+    return (match.group(1), match.group(2))
+
+class _EscapedProject:
+    """Read-only view of a project whose text fields are safe to embed in a
+    single-quoted SQL literal (apostrophes doubled, e.g. Nicotine''s)."""
+
+    def __init__(self, project):
+        self._project = project
+
+    def __getattr__(self, name):
+        value = getattr(self._project, name)
+        if isinstance(value, str):
+            return value.replace("'", "''")
+        return value
+
 
 def buildContextualQuery(contextType, operator, project):
     """
@@ -69,8 +112,15 @@ def buildContextualQuery(contextType, operator, project):
         operator: 'equal' or 'different'
         project: Project object with the current project data
     """
+    # An empty field would become LIKE '%%' and match the whole archive, so
+    # let the caller fall back to the normal LLM path instead.
+    rawValue = project.date if contextType == 'date' else getattr(project, contextType, None)
+    if not rawValue or not str(rawValue).strip():
+        return None
+
     # Extract year from date (handle both string and datetime objects)
-    year = str(project.date.year) if hasattr(project.date, 'year') else str(project.date)[:4]
+    year = str(project.date.year) if hasattr(project.date, 'year') else str(project.date or '')[:4]
+    project = _EscapedProject(project)
 
     if operator == 'equal':
         queries = {
@@ -139,7 +189,32 @@ def buildContextualQuery(contextType, operator, project):
             }
         }
 
-    return queries.get(contextType)
+    info = queries.get(contextType)
+    if not info:
+        return None
+    # only the SQL needs escaped quotes; descriptions are shown to the user
+    return dict(
+        info,
+        description=info['description'].replace("''", "'"),
+        value=str(info['value']).replace("''", "'"),
+    )
+
+_TAG_RE = re.compile(r'^[\s*`_]*(QUERY|DESC)[\s*`_]*:[\s*`_]*(.*)$', re.IGNORECASE)
+
+
+def _escapeLiteral(value):
+    return str(value).replace("'", "''")
+
+
+def _promptFallback(prompt):
+    """Builds plain title/keyword queries from the user's own words so the
+    fallback chain (keywords -> split words -> random) can still run when
+    the model is unavailable or returns unusable SQL."""
+    term = _escapeLiteral(prompt.strip()[:200])
+    return applyFallback([
+        f"SELECT * FROM projects WHERE title LIKE '%{term}%' OR keywords LIKE '%{term}%';"
+    ])
+
 
 def stripQueries(text):
 
@@ -159,9 +234,12 @@ def stripQueries(text):
             i += 1
             continue
 
+        tag = _TAG_RE.match(line)
+        tagName = tag.group(1).upper() if tag else None
+
         # isolate query
-        if line.startswith('QUERY:'):
-            query = line[6:].strip()
+        if tagName == 'QUERY':
+            query = tag.group(2).strip().strip('`').strip()
 
             # If query is empty or just whitespace, check the next line
             if not query:
@@ -169,8 +247,8 @@ def stripQueries(text):
                 if i < len(lines):
                     next_line = lines[i].strip()
                     # Make sure next line is actual SQL, not another tag
-                    if next_line and not next_line.startswith('DESC:') and not next_line.startswith('QUERY:'):
-                        query = next_line
+                    if next_line and not _TAG_RE.match(next_line):
+                        query = next_line.strip('`').strip()
 
             if query:
                 if not query.endswith(';'):
@@ -178,8 +256,8 @@ def stripQueries(text):
                 result["queries"].append(query)
 
         # isolate description
-        elif line.startswith('DESC:'):
-            result["descriptions"].append(line[5:].strip())
+        elif tagName == 'DESC':
+            result["descriptions"].append(tag.group(2).strip().strip('*').strip())
 
         i += 1
 
@@ -192,8 +270,11 @@ def stripQueries(text):
 def handleQuery(data):
     #print(data)
 
-    currentPrompt = data["currentPrompt"]
+    currentPrompt = str(data.get("currentPrompt") or "").strip()
     currentProjectId = data.get("currentProjectId")
+    previousQueries = data.get("previousQueries") or []
+    if not isinstance(previousQueries, list):
+        previousQueries = []
 
     contextProject = None
     contextType = None
@@ -206,7 +287,8 @@ def handleQuery(data):
     # If contextual intent detected, build query directly in Python (fast path)
     if contextType and contextOperator:
         from database.models import Project
-        project = Project.query.get(currentProjectId)
+        project = db.session.get(Project, currentProjectId)
+        queryInfo = None
 
         if project:
             #print(f"DEBUG: Contextual intent '{contextType}-{contextOperator}' detected! Building query directly.")
@@ -220,6 +302,7 @@ def handleQuery(data):
             # Build SQL query directly without LLM
             queryInfo = buildContextualQuery(contextType, contextOperator, project)
 
+        if project and queryInfo:
             result = {
                 "queries": [queryInfo['query']],
                 "descriptions": [queryInfo['description']],
@@ -258,13 +341,31 @@ def handleQuery(data):
 
     # Default path: Use LLM for normal queries
     #print("DEBUG: Using LLM for query generation")
-    modelOutput = queryLLM(currentPrompt, data["previousQueries"])
-    #print(modelOutput)
-
-    interactionId = recordInteraction(data,modelOutput)
-
-    result = stripQueries(modelOutput)
-    rawResults = executeQueriesSQL(result["queries"])
+    rawResults = None
+    try:
+        modelOutput = queryLLM(currentPrompt, previousQueries)
+        recordInteraction(data, modelOutput)
+        result = stripQueries(modelOutput)
+        rawResults = executeQueriesSQL(result["queries"])
+    except (RuntimeError, ValueError, sqlite3.Error) as exc:
+        # model down/timed out, unusable SQL, or SQL rejected by the read-only
+        # authorizer: still answer with the keyword/random fallback chain
+        logger.warning("LLM query path failed, using fallback: %s", exc)
+        fallback_result = _promptFallback(currentPrompt)
+        result = {
+            "queries": fallback_result["queries"],
+            "descriptions": fallback_result["descriptions"],
+            "fallback_applied": True,
+            "fallback_level": fallback_result["fallback_level"],
+        }
+        rawResults = fallback_result["results"]
+        for queryResult in rawResults:
+            random.shuffle(queryResult)
+        result["results"] = [
+            [serializeProjectMinimal(project) for project in queryResult]
+            for queryResult in rawResults
+        ]
+        return result
 
     # Check if any results were found
     has_results = any(len(queryResult) > 0 for queryResult in rawResults)
