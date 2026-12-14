@@ -8,6 +8,12 @@ from sqlalchemy import text
 from sqlalchemy.pool import QueuePool
 import sqlite3
 import os
+import time
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # ==================================================
 # global vars
@@ -16,7 +22,16 @@ import os
 db = SQLAlchemy()
 
 dbName = 'lastro.db'
-dbPath = os.path.join(os.path.dirname(os.path.abspath(__file__)), dbName)
+# DATABASE_PATH lets the VPS keep the live database outside the git checkout
+# (e.g. /var/lib/lastro/lastro.db) so deploys never overwrite production data.
+dbPath = os.path.abspath(os.getenv(
+    'DATABASE_PATH',
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), dbName),
+))
+
+# Guard rails for SQL that does not come from trusted code (LLM output).
+SQL_TIMEOUT_SECONDS = float(os.getenv('SQL_TIMEOUT_SECONDS', '5'))
+_READ_ONLY_TABLES = {'projects'}
 
 # ==================================================
 # initialize and config on app context
@@ -81,15 +96,49 @@ def getConnection():
     conn.row_factory = sqlite3.Row
     return conn
 
+def _readOnlyAuthorizer(action, arg1, arg2, dbname, source):
+    """sqlite3 authorizer: allow only SELECTs that read the projects table.
+    Blocks reads of userActivity/sqlite_master, PRAGMA, ATTACH, writes, DDL."""
+    if action == sqlite3.SQLITE_SELECT:
+        return sqlite3.SQLITE_OK
+    if action == sqlite3.SQLITE_READ:
+        return sqlite3.SQLITE_OK if arg1 in _READ_ONLY_TABLES else sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_FUNCTION:
+        return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
+
+
+def getReadOnlyConnection():
+    uri = Path(dbPath).as_uri() + '?mode=ro'
+    conn = sqlite3.connect(uri, uri=True, timeout=5)
+    conn.row_factory = sqlite3.Row
+    conn.set_authorizer(_readOnlyAuthorizer)
+    return conn
+
+
 def executeQueriesSQL(queries):
-    conn = getConnection()
+    """
+    Runs read-only SELECTs against the projects table. Each item is either a
+    SQL string or a (sql, params) tuple with '?' placeholders. The connection
+    is opened read-only with an authorizer, so even LLM-generated SQL can only
+    read projects, and a progress handler aborts statements that run too long.
+    """
+    conn = getReadOnlyConnection()
     results = []
-    
+
     try:
         c = conn.cursor()
 
-        for sql in queries:
-            c.execute(sql.strip())
+        for item in queries:
+            if isinstance(item, (tuple, list)):
+                sql, params = item[0], tuple(item[1])
+            else:
+                sql, params = item, ()
+            deadline = time.monotonic() + SQL_TIMEOUT_SECONDS
+            conn.set_progress_handler(
+                lambda: 1 if time.monotonic() > deadline else 0, 10000,
+            )
+            c.execute(sql.strip(), params)
             columns = [desc[0] for desc in c.description]
             rows = [dict(zip(columns, row)) for row in c.fetchall()]
             results.append(rows)
@@ -98,13 +147,13 @@ def executeQueriesSQL(queries):
         conn.close()
 
 def recordInteraction(data,result):
-    if data["cookieConsent"]:
+    if data.get("cookieConsent"):
         from database.models import Interaction
 
         newInteraction = Interaction(
-            userInput=data["currentPrompt"],
-            userPublicIP=data["userIp"],
-            modelOutput=result)
+            userInput=str(data.get("currentPrompt", ""))[:512],
+            userPublicIP=str(data.get("userIp", ""))[:32],
+            modelOutput=str(result)[:512])
 
         db.session.add(newInteraction)
         db.session.commit()

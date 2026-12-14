@@ -14,7 +14,7 @@ load_dotenv()
 # ==================================================
 
 def initCors(app):
-    allowed = os.getenv("ALLOWED_ORIGINS", "*")
+    allowed = os.getenv("ALLOWED_ORIGINS", "*").strip()
 
     if allowed == "*":
         CORS(app,
@@ -29,13 +29,13 @@ def initCors(app):
              }}
         )
     else:
-        origins = allowed.split(',')
+        origins = [o.strip() for o in allowed.split(',') if o.strip()]
         CORS(app,
              resources={r"/*": {
                  "origins": origins,
                  "methods": ["GET", "POST", "OPTIONS"],
                  "allow_headers": ["Content-Type", "Authorization"],
-                 "supports_credentials": True,
+                 "supports_credentials": False,
                  "always_send": True
              }}
         )

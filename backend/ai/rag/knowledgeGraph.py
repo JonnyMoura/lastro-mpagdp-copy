@@ -13,6 +13,16 @@ import igraph as ig
 import leidenalg
 
 
+_MULTI_VALUE_SEPARATORS = re.compile(r'[,\n;]+')
+
+
+def _split_multi(value):
+    """Splits a multi-value sheet cell. 131 Categoria cells use newlines, not
+    commas, which created compound nodes like 'Historia de vida\\nArtesanato'
+    (39 rows) that were never linked to 'Artesanato' itself."""
+    return _MULTI_VALUE_SEPARATORS.split(value or '')
+
+
 def _canonical_entity_key(name):
     """
     Case/accent/whitespace-insensitive identity for free-text entity tags
@@ -80,17 +90,17 @@ def create_knowledge_graph_from_data(data_rows):
     for row in data_rows:
         if row.get('Tema'): node_counts[('Theme', row.get('Tema'))] += 1
         if row.get('Instrumentos'):
-            for inst in row['Instrumentos'].split(','):
+            for inst in _split_multi(row['Instrumentos']):
                 inst = inst.strip()
                 if inst: _count_entity('Instrument', inst)
         if row.get('Categoria'):
-            for cat in row['Categoria'].split(','):
+            for cat in _split_multi(row['Categoria']):
                 cat = cat.strip()
                 if cat: _count_entity('Category', cat)
         if row.get('Local'): node_counts[('Location', row.get('Local'))] += 1
         if row.get('Data'): node_counts[('Date', row.get('Data'))] += 1
         if row.get('keywords'):
-            for keyword in row['keywords'].split(','):
+            for keyword in _split_multi(row['keywords']):
                 keyword = keyword.strip()
                 if keyword: _count_entity('Keyword', keyword)
 
@@ -119,6 +129,7 @@ def create_knowledge_graph_from_data(data_rows):
             type='Video',
             index=video_index,
             name=row.get('Tema') or artist_name,
+            artist=artist_name,
             theme=row.get('Tema'),
             link=row.get('link'),
             history=row.get('history', ''),
@@ -128,10 +139,14 @@ def create_knowledge_graph_from_data(data_rows):
             visual_description=row.get('visual_description', ''),
         )
 
-        # A theme is effectively unique per artist, so when present it takes
-        # the artist's usual structural slot and the video hangs off of it
-        # (Artist -> Theme -> Video); multiple videos can share a Theme this
-        # way. When a row has no theme, the video's own id fills that slot
+        # When a theme is present it takes the artist's usual structural slot
+        # and the video hangs off of it (Artist -> Theme -> Video). Theme
+        # nodes are keyed by title only, so generic titles ("Improviso",
+        # "Tema desconhecido", "Fandango") are shared by many artists: that
+        # is deliberate (it links artists who perform the same piece in the
+        # projection), but it means a Theme's videos are NOT all this
+        # artist's -- _iter_artist_videos filters on the video's 'artist'.
+        # When a row has no theme, the video's own id fills that slot
         # instead and edges directly to the artist (Artist -> Video). Either
         # way, the rest of the row's info always edges to the video itself.
         theme_name = row.get('Tema')
@@ -144,21 +159,21 @@ def create_knowledge_graph_from_data(data_rows):
             G.add_edge(artist_node, video_node, relationship='has_video', weight=1.0)
 
         if row.get('Instrumentos'):
-            for raw_name in [i.strip() for i in row['Instrumentos'].split(',') if i.strip()]:
+            for raw_name in [i.strip() for i in _split_multi(row['Instrumentos']) if i.strip()]:
                 canon = _canonical_entity_key(raw_name)
                 node = (canon, 'Instrument')
                 if not G.has_node(node): G.add_node(node, type='Instrument', name=display_names[('Instrument', canon)])
                 G.add_edge(video_node, node, relationship='plays', weight=get_weight('Instrument', raw_name))
 
         if row.get('Categoria'):
-            for raw_name in [c.strip() for c in row['Categoria'].split(',') if c.strip()]:
+            for raw_name in [c.strip() for c in _split_multi(row['Categoria']) if c.strip()]:
                 canon = _canonical_entity_key(raw_name)
                 node = (canon, 'Category')
                 if not G.has_node(node): G.add_node(node, type='Category', name=display_names[('Category', canon)])
                 G.add_edge(video_node, node, relationship='in_category', weight=get_weight('Category', raw_name))
 
         if row.get('keywords'):
-            for raw_name in [k.strip() for k in row['keywords'].split(',') if k.strip()]:
+            for raw_name in [k.strip() for k in _split_multi(row['keywords']) if k.strip()]:
                 canon = _canonical_entity_key(raw_name)
                 node = (canon, 'Keyword')
                 if not G.has_node(node): G.add_node(node, type='Keyword', name=display_names[('Keyword', canon)])
@@ -220,7 +235,16 @@ def create_knowledge_graph_from_data(data_rows):
 # ---------------------------------------------------------------------------
 
 def _iter_artist_videos(graph, artist_node):
-    """Returns every Video node belonging to an artist, themed or not."""
+    """Returns every Video node belonging to an artist, themed or not.
+
+    A Theme node is shared by every artist with a video of that title, so a
+    video reached through it only counts if it is this artist's own. Without
+    this check every artist with an "Improviso" video inherited all ~10
+    "Improviso" videos in the archive, with their locations, transcripts and
+    history (e.g. 'Alex Gas', recorded only in Lisbon, became an Azores
+    artist and a top result for "Que artistas existem nos Açores?").
+    """
+    artist_name = graph.nodes[artist_node].get('name')
     videos = []
     for neighbor in graph.neighbors(artist_node):
         ntype = graph.nodes[neighbor].get('type', '')
@@ -228,7 +252,8 @@ def _iter_artist_videos(graph, artist_node):
             videos.append(neighbor)
         elif ntype == 'Theme':
             for hop in graph.neighbors(neighbor):
-                if graph.nodes[hop].get('type') == 'Video':
+                hop_data = graph.nodes[hop]
+                if hop_data.get('type') == 'Video' and hop_data.get('artist', artist_name) == artist_name:
                     videos.append(hop)
     return videos
 
@@ -481,10 +506,13 @@ def build_artist_projection(graph, entity_types=None, max_entity_share=0.10):
     threshold = int(n_artists * max_entity_share)
 
     proj = nx.Graph()
-    for node in artist_nodes:
+    # Sorted iteration: set order depends on PYTHONHASHSEED, which changed the
+    # vertex order handed to igraph and so the Leiden partition on every
+    # restart despite seed=42.
+    for node in sorted(artist_nodes, key=str):
         proj.add_node(node, **graph.nodes[node])
 
-    for _, artists in entity_to_artists.items():
+    for _, artists in sorted(entity_to_artists.items(), key=lambda kv: str(kv[0])):
         n = len(artists)
         if n < 2 or n > threshold:
             continue
@@ -501,7 +529,7 @@ def build_artist_projection(graph, entity_types=None, max_entity_share=0.10):
         # dominate edge weight (and therefore Leiden clustering) the way
         # they're supposed to.
         rarity = 2.0 / (n * (n - 1))
-        artists_list = list(artists)
+        artists_list = sorted(artists, key=str)
         for i in range(len(artists_list)):
             for j in range(i + 1, len(artists_list)):
                 a, b = artists_list[i], artists_list[j]

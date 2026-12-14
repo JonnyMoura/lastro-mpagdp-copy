@@ -1,4 +1,4 @@
-FROM llama3.2:3b
+FROM qwen3.8:27b
 PARAMETER temperature 0.0
 PARAMETER num_predict 10
 PARAMETER num_ctx 1024

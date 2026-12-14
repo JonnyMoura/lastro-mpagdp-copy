@@ -4,6 +4,7 @@
    text index, community/entity/text matching) used to build LLM context
 '''
 
+import math
 import re
 import unicodedata
 from collections import Counter, defaultdict
@@ -337,36 +338,92 @@ SEMANTIC_PROMOTE_THRESHOLD = 0.55
 SEMANTIC_DISCOVERY_THRESHOLD = 0.48
 
 
+# Question framing ("Musica que referencie ...", "Ha gravacoes de ...",
+# "... no arquivo") shifts every cosine score up by ~0.13 and pulls in short
+# meta-utterances, so only the topical part of the question is embedded.
+# Rules measured on the current 20k-chunk index (see AUDIT_2026-12.md):
+# relevant hits stay at 0.54-0.61, out-of-domain probes drop to 0.42-0.44.
+_SEMANTIC_FRAMING = [
+    (re.compile(r'\b(no arquivo|neste arquivo|do arquivo)\b', re.I), ''),
+    (re.compile(r'^(m[uú]sicas?|v[ií]deos?|grava[cç][oõ]es|relatos|artistas)\s+que\s+'
+                r'(referencie\w*|mencion\w+|fal\w+\s+sobre)\s+', re.I), ''),
+    (re.compile(r'^(que|quais)\s+(m[uú]sicas?|v[ií]deos?)\s+'
+                r'(referencie\w*|mencion\w+|fal\w+\s+sobre)\s+', re.I), ''),
+    (re.compile(r'^(h[aá]|existem)\s+(grava[cç][oõ]es|relatos|exemplos|registos|'
+                r'artistas cuja hist[oó]ria mencione)\s+(de\s+)?', re.I), ''),
+]
+
+
+def _semantic_query_text(question):
+    cleaned = question.strip()
+    for pattern, repl in _SEMANTIC_FRAMING:
+        cleaned = pattern.sub(repl, cleaned.strip())
+    cleaned = cleaned.strip(' ?.!')
+    return cleaned if len(cleaned.split()) >= 1 and len(cleaned) >= 3 else question
+
+
 def _semantic_search(question, chunk_vectors, chunk_meta, top_k=SEMANTIC_TOP_K,
-                     min_score=SEMANTIC_DISCOVERY_THRESHOLD):
+                     min_score=SEMANTIC_DISCOVERY_THRESHOLD, artist_scores=None):
     """
-    Embeds the question and returns the top_k most similar chunks (score,
-    chunk_meta_dict) scoring at least min_score. chunk_vectors must already
-    be L2-normalized (done once at build time in embeddings.save_chunk_index)
-    so similarity is a single dot product. Returns [] on any problem --
-    missing cache, embed-call failure/timeout -- so a broken/unavailable
-    embedding layer degrades the pipeline to its pre-existing lexical-only
-    behavior instead of breaking the request.
+    Embeds the (de-framed) question and returns the top_k most similar chunks
+    (score, chunk_meta_dict) scoring at least min_score, with duplicate texts
+    and repeated (artist, video) chunks collapsed so they don't use up the
+    top_k slots. chunk_vectors must already be L2-normalized (done once at
+    build time in embeddings.save_chunk_index) so similarity is a single dot
+    product. Returns [] on any problem -- missing cache, embed-call failure,
+    dimension mismatch -- so a broken/unavailable embedding layer degrades the
+    pipeline to its lexical-only behavior instead of breaking the request.
     """
     if chunk_vectors is None or not chunk_meta:
         return []
     try:
         from ai.rag.embeddings import embed_query
-        query_vector = np.asarray(embed_query(question), dtype=np.float32)
+        query_vector = np.asarray(embed_query(_semantic_query_text(question)), dtype=np.float32)
     except Exception as e:
         print(f'[RAG] semantic search unavailable (embed call failed): {e}')
         return []
 
+    if query_vector.ndim != 1 or query_vector.shape[0] != chunk_vectors.shape[1]:
+        print(f'[RAG] semantic search disabled: query dim {query_vector.shape} '
+              f'!= index dim {chunk_vectors.shape[1]}')
+        return []
     norm = np.linalg.norm(query_vector)
     if norm == 0:
         return []
     query_vector = query_vector / norm
 
     scores = chunk_vectors @ query_vector
-    k = min(top_k, len(scores))
+
+    # Optional: every artist's best chunk score, not just the top_k hits'.
+    # Stage 2 needs it to rank the artists inside a broad entity (the ~130
+    # artists of 'Açores'): with only the top-k hits almost every candidate
+    # scored -1 and the tie-break made the order alphabetical.
+    if artist_scores is not None:
+        for i, m in enumerate(chunk_meta):
+            name = m.get('artist_name')
+            s = float(scores[i])
+            if s > artist_scores.get(name, -1.0):
+                artist_scores[name] = s
+
+    k = min(top_k * 8, len(scores))
     top_idx = np.argpartition(-scores, k - 1)[:k]
     top_idx = top_idx[np.argsort(-scores[top_idx])]
-    return [(float(scores[i]), chunk_meta[i]) for i in top_idx if scores[i] >= min_score]
+
+    results, seen_texts, seen_sources = [], set(), set()
+    for i in top_idx:
+        if scores[i] < min_score:
+            break
+        m = chunk_meta[i]
+        text_key = m.get('text', '').strip().lower()
+        source_key = (m.get('artist_name'), m.get('video_id'))
+        if text_key in seen_texts or source_key in seen_sources:
+            continue
+        seen_texts.add(text_key)
+        seen_sources.add(source_key)
+        results.append((float(scores[i]), m))
+        if len(results) >= top_k:
+            break
+    return results
 
 
 def _find_geographic_neighbors(primary_artists, artist_relationships,
@@ -423,8 +480,11 @@ def _find_geographic_neighbors(primary_artists, artist_relationships,
     return candidates[:max_results]
 
 
+CONCEPT_MAX_ARTIST_SHARE = 0.05
+
+
 def _find_concept_neighbors(primary_artists, artist_relationships,
-                            artist_texts, max_results=8):
+                            artist_texts, max_results=8, name_to_artists=None):
     """
     Walks the knowledge graph's entity edges (keywords, categories,
     instruments, themes) to find entries that share concepts with the
@@ -450,6 +510,9 @@ def _find_concept_neighbors(primary_artists, artist_relationships,
     if not primary_concepts:
         return []
 
+    n_artists = max(1, len(artist_relationships))
+    max_df = max(2, int(n_artists * CONCEPT_MAX_ARTIST_SHARE))
+
     candidates = []
     for artist_name, texts in artist_texts.items():
         if artist_name in primary_set:
@@ -463,20 +526,33 @@ def _find_concept_neighbors(primary_artists, artist_relationships,
             artist_geo.update(entry.get(field, []))
         same_region = bool(primary_geo & artist_geo)
 
-        # Count shared concepts and track which ones match
+        # Shared concepts weighted by rarity (log N/df). Hub values such as
+        # Folclore/Acustico/Tradicional (2,900-3,750 artists each) are
+        # skipped: with raw counts they decided 98 of 110 concept bridges and
+        # the longest-text artists won every question.
         shared = []
+        score = 0.0
         for field in concept_fields:
             for val in entry.get(field, []):
-                if val.lower() in primary_concepts:
-                    shared.append(val)
+                key = val.lower()
+                if key not in primary_concepts:
+                    continue
+                if name_to_artists is not None:
+                    df = len(name_to_artists.get(key, ()))
+                    if df > max_df:
+                        continue
+                    # unknown key (e.g. dates aren't in name_to_artists): neutral weight
+                    score += math.log(n_artists / df) if df else 1.0
+                else:
+                    score += 1.0
+                shared.append(val)
 
         if not shared:
             continue
 
-        # Score: number of shared concepts, with a bonus for cross-region
-        score = len(shared)
+        # bonus for cross-region (kept relative to the weighted score)
         if not same_region and artist_geo:
-            score += 2
+            score *= 1.5
 
         candidates.append((artist_name, texts, shared, score))
 
@@ -644,6 +720,14 @@ ENTITY_BLOCKLIST = {
     # see rag_diag_v2.md queries 22 vs 24, which returned identical
     # top-5s despite sharing no real topic.
     'arquivo',
+    # Same failure mode as 'arquivo': corpus-generic words that also exist as
+    # Category/Keyword tags. 'historia' (204 artists) outranked the real
+    # topic 'emigracao' (45) in "Ha artistas cuja historia mencione
+    # emigracao?", and 'musica' hijacked "Musica que referencie pastel de
+    # nata." -- both then filled the direct context with unrelated artists.
+    'musica', 'musicas', 'música', 'músicas',
+    'historia', 'historias', 'história', 'histórias',
+    'artista', 'artistas',
 }
 
 # Keyword is large (13,776 distinct free-text values) and noisy -- among
@@ -762,6 +846,13 @@ def retrieve_exploration_context(
         if len(direct_artists) >= max_direct:
             break
 
+    # Semantic search is computed once, up front: Stage 2 uses it to rank the
+    # artists inside a matched entity, Stage 3.5 to promote or add semantic
+    # discoveries.
+    semantic_artist_score = {}
+    semantic_hits = _semantic_search(question, chunk_vectors, chunk_meta,
+                                     artist_scores=semantic_artist_score)
+
     # --- Stage 2: Entity name match (excluding artist names) ---
     # Two passes, not one. Pass 1 collects EVERY non-overlapping entity
     # match in the question (not just the first found) -- a question can
@@ -786,7 +877,13 @@ def retrieve_exploration_context(
             for i in entry.get('instruments', []):
                 curated_names.add(i.lower())
 
-        sorted_entity_names = sorted(name_to_artists.keys(), key=len, reverse=True)
+        # Curated names (Category/Instrument) claim their span first, then
+        # longest-first as before: otherwise the 1-artist video-title Theme
+        # 'toca adufe' claimed "Quem toca adufe?" and blocked the Instrument
+        # 'adufe' (235 artists).
+        sorted_entity_names = sorted(
+            name_to_artists.keys(), key=lambda n: (n not in curated_names, -len(n)),
+        )
         claimed_spans = []
         matched_entities = []  # [(name_lower, {artist, ...}), ...]
         for name_lower in sorted_entity_names:
@@ -802,9 +899,14 @@ def retrieve_exploration_context(
 
         matched_entities.sort(key=lambda pair: -len(pair[1]))
 
+        # Inside one entity (e.g. the 45 artists tagged 'emigracao') prefer
+        # the artists whose own texts are semantically closest to the
+        # question; alphabetical order only breaks ties. Before, the first
+        # max_direct names alphabetically won regardless of relevance.
         seen = set()
         for name_lower, candidates in matched_entities:
-            for a in sorted(candidates):
+            ranked = sorted(candidates, key=lambda a: (-semantic_artist_score.get(a, -1.0), a))
+            for a in ranked:
                 if a not in seen:
                     entity_artists.append(a)
                     seen.add(a)
@@ -837,7 +939,7 @@ def retrieve_exploration_context(
     # used if still empty) and the semantic discovery block further down
     # (used unconditionally, so lexically-precise questions also benefit
     # from semantic serendipity, not just questions with no literal match).
-    semantic_hits = _semantic_search(question, chunk_vectors, chunk_meta)
+    # (semantic_hits was computed before Stage 2)
 
     # Highest-scoring chunk per (artist, field) -- semantic_hits is already
     # sorted by score descending, so the first occurrence per key wins. Feeds
@@ -888,7 +990,9 @@ def retrieve_exploration_context(
             bag_parts = [artist_name]
             for v in entry.values():
                 if isinstance(v, list):
-                    bag_parts.extend(v)
+                    # entry['videos'] is a list of dicts: joining it raised
+                    # TypeError (HTTP 500) for every no-match question
+                    bag_parts.extend(x for x in v if isinstance(x, str))
                 elif isinstance(v, str):
                     bag_parts.append(v)
             overlap = question_tokens & _tokenize(' '.join(bag_parts))
@@ -955,7 +1059,7 @@ def retrieve_exploration_context(
     #    LLM understands the conceptual bridge
     concept_neighbors = _find_concept_neighbors(
         primary_artists, artist_relationships, artist_texts,
-        max_results=max_discoveries,
+        max_results=max_discoveries, name_to_artists=name_to_artists,
     )
     for artist_name, texts, shared_concepts, _ in concept_neighbors:
         if artist_name in covered:
