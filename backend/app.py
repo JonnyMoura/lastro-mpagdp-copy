@@ -24,6 +24,7 @@ from database.models import Project, Interaction
 
 from ai.rag.setup import initRag, rebuildRag
 from ai.rag.ragQuery import answerExplorationQuestionWithVideos, ModelBusyError
+from ai.rag import answerJobs
 
 from utilities.scheduler.setup import initScheduler, cleanScheduler
 from utilities.cors.setup import initCors
@@ -268,6 +269,59 @@ def explore_answer():
     # lists the videos cited in it, in order of first mention, for the
     # frontend to render as cards or embeds.
     return jsonify({"answer": result["answer"], "videos": result["videos"]})
+
+# ---------- answer jobs (used by the frontend) ----------
+# An answer takes minutes, so the frontend submits a question, gets a job id
+# at once and polls GET /answers/<id>. The interaction is already logged by
+# the /query call the frontend sends with the same prompt.
+
+def _cleanHistory(history):
+    """[{question, answer}] from the frontend's session, last 2 turns only."""
+    if not isinstance(history, list):
+        return None
+    turns = [
+        {"question": str(item["question"])[:MAX_QUESTION_CHARS], "answer": str(item["answer"])[:4000]}
+        for item in history[-2:]
+        if isinstance(item, dict) and item.get("question") and item.get("answer")
+    ]
+    return turns or None
+
+
+@app.route('/answers', methods=['POST'])
+@limiter.limit(EXPLORE_RATE_LIMIT)
+def submit_answer():
+    data = _jsonBody()
+    question = str((data or {}).get("question") or "").strip()
+    if not question:
+        return jsonify({"error": "Bad Request", "message": "question is required."}), 400
+    if len(question) > MAX_QUESTION_CHARS:
+        return jsonify({"error": "Bad Request", "message": "question is too long."}), 400
+    # Sent from a project page: the search already uses that project as
+    # context, so tell the model which video the user is looking at.
+    model_question = question
+    project = db.session.get(Project, data.get("projectId")) if str(data.get("projectId") or "").isdigit() else None
+    if project:
+        model_question = f'{question}\n(O utilizador esta a ver o video "{project.title}" de {project.author}.)'
+    try:
+        previous_ids = data.get("previousIds")
+        previous_ids = [str(i) for i in previous_ids if isinstance(i, str)] if isinstance(previous_ids, list) else None
+        job = answerJobs.submit(question, history=_cleanHistory(data.get("history")),
+                                model_question=model_question, previous_ids=previous_ids)
+    except answerJobs.QueueFullError:
+        return jsonify({
+            "error": "Service Unavailable",
+            "message": "Ha demasiadas perguntas em espera. Tenta novamente daqui a pouco.",
+        }), 503
+    return jsonify(job), 202
+
+
+@app.route('/answers/<job_id>', methods=['GET'])
+@limiter.limit("120 per minute")
+def get_answer(job_id):
+    job = answerJobs.status(job_id)
+    if job is None:
+        return jsonify({"error": "Not Found", "message": "Esta pergunta ja nao esta disponivel."}), 404
+    return jsonify(job)
 
 # ---------- admin routes (need ADMIN_TOKEN) ----------
 

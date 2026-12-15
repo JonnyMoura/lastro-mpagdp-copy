@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 
 import PageHeader, { PAGE_SHELL } from "../components/PageHeader";
 import VideoCover from "../components/VideoCover";
+import LoadingState from "../components/LoadingState";
 import { useContentReady } from "../composables/usePageTransition";
 import { useAsk } from "../composables/useAsk";
+import { useChat } from "../composables/useChat";
 import { categoryColor } from "../data/categories";
-import { PERGUNTA } from "../data/pergunta";
 
 type Mark =
   | { start: number; end: number; type: "search"; text: string }
@@ -14,12 +15,12 @@ type Mark =
 
 const unique = (list: string[]) => [...new Set(list)];
 
-const removeLinks = (text: string) =>
-  text.replace(/"([^"]+)" \(https:\/\/vimeo\.com\/\d+\)/g, '"$1"');
-
-const splitFirstSentence = (text: string): [string, string] => {
+// [first sentence, rest, index in text where rest starts]
+const splitFirstSentence = (text: string): [string, string, number] => {
   const match = text.match(/^([\s\S]+?[.!?]["”]?)\s+(?=[A-ZÀ-Ú"«])/);
-  return match ? [match[1], text.slice(match[0].length)] : [text, ""];
+  return match
+    ? [match[1], text.slice(match[0].length), match[0].length]
+    : [text, "", text.length];
 };
 
 const padCount = (n: number) => String(n).padStart(2, "0");
@@ -27,12 +28,28 @@ const padCount = (n: number) => String(n).padStart(2, "0");
 const videoTitle = (video: AnswerVideo) =>
   video.label ? `${video.title} · ${video.label}` : video.title;
 
+// Video marks come from the exact link positions the backend sends (several
+// videos can share a title); people/places are found by text, never on top
+// of a video mark.
 function findMarks(
   text: string,
-  videos: AnswerVideo[],
+  offset: number,
+  links: AnswerLink[],
+  videosById: Record<string, AnswerVideo>,
   searches: string[],
 ): Mark[] {
   const marks: Mark[] = [];
+  links.forEach((link) => {
+    const video = videosById[link.videoId];
+    const start = link.start - offset;
+    const end = link.end - offset;
+    if (video && start >= 0 && end <= text.length) {
+      marks.push({ start, end, type: "video", video });
+    }
+  });
+  const videoMarks = [...marks];
+  const free = (start: number, end: number) =>
+    videoMarks.every((m) => end <= m.start || start >= m.end);
   const addAll = (
     needle: string,
     make: (start: number, end: number) => Mark,
@@ -44,9 +61,6 @@ function findMarks(
     }
   };
 
-  videos.forEach((video) =>
-    addAll(video.title, (start, end) => ({ start, end, type: "video", video })),
-  );
   searches.forEach((search) =>
     addAll(search, (start, end) => ({
       start,
@@ -55,20 +69,71 @@ function findMarks(
       text: search,
     })),
   );
+  const kept = marks.filter(
+    (mark) => mark.type === "video" || free(mark.start, mark.end),
+  );
+  marks.length = 0;
+  marks.push(...kept);
 
   marks.sort((a, b) => a.start - b.start || b.end - a.end);
   return marks.filter((mark, i) => i === 0 || mark.start >= marks[i - 1].end);
 }
 
+const answerLoadingMessages = [
+  ["A", "consultar", "o", "arquivo..."],
+  ["A", "escrever", "a", "resposta..."],
+  ["Já", "não", "falta", "muito..."],
+  ["Só", "mais", "um", "pouco..."],
+];
+
 const Answer: React.FC = () => {
   useContentReady(true);
-  const { ask, canAsk } = useAsk();
-  const { question, paragraphs, videos, followUps } = PERGUNTA;
+  const { id } = useParams();
+  const { answers } = useChat();
+  const job = id ? answers[id] : undefined;
 
-  const people = unique(videos.map((v) => v.author));
+  if (job?.status === "done" && job.result) {
+    return <AnswerView answer={job.result} />;
+  }
+
+  return (
+    <div className={PAGE_SHELL}>
+      <PageHeader
+        label="Pergunta"
+        title={job?.question ?? "Pergunta indisponível"}
+        subtitle={
+          !job
+            ? "Esta pergunta já não está disponível: a sessão terminou."
+            : job.status === "error"
+              ? job.error
+              : undefined
+        }
+      />
+      {job && job.status !== "error" && (
+        <LoadingState
+          messages={
+            job.status === "queued" && (job.position ?? 0) > 1
+              ? [["Na", "fila,", "posição", `${job.position}...`]]
+              : answerLoadingMessages
+          }
+        />
+      )}
+    </div>
+  );
+};
+
+const AnswerView: React.FC<{ answer: Answer }> = ({ answer }) => {
+  const { ask, canAsk } = useAsk();
+  const { question, paragraphs, videos, followUps } = answer;
+  const videosById = Object.fromEntries(videos.map((v) => [v.id, v]));
+
+  const people = unique(videos.map((v) => v.author).filter(Boolean));
   const places = unique(
     videos
-      .flatMap((v) => [v.label, ...v.info.split(" · ")[0].split(", ")])
+      .flatMap((v) => [
+        v.label,
+        ...(v.places ?? v.info.split(" · ")[0].split(", ")),
+      ])
       .filter((p): p is string => !!p),
   );
 
@@ -79,11 +144,15 @@ const Answer: React.FC = () => {
     }, {}),
   ).sort((a, b) => b[1] - a[1]);
 
-  const renderText = (text: string): ReactNode[] => {
+  const renderText = (
+    text: string,
+    offset: number,
+    links: AnswerLink[],
+  ): ReactNode[] => {
     const nodes: ReactNode[] = [];
     let position = 0;
 
-    findMarks(text, videos, [...people, ...places]).forEach((mark, i) => {
+    findMarks(text, offset, links, videosById, [...people, ...places]).forEach((mark, i) => {
       if (mark.start > position) nodes.push(text.slice(position, mark.start));
       const word = text.slice(mark.start, mark.end);
       const punctuation =
@@ -163,11 +232,11 @@ const Answer: React.FC = () => {
 
       <main>
         {paragraphs.map((paragraph, idx) => {
-          const text = removeLinks(paragraph);
-          const [first, rest] = splitFirstSentence(text);
-          const cited = videos
-            .filter((v) => text.includes(v.title))
-            .sort((a, b) => text.indexOf(a.title) - text.indexOf(b.title));
+          const text = paragraph.text;
+          const [first, rest, restStart] = splitFirstSentence(text);
+          const cited = unique(paragraph.links.map((l) => l.videoId))
+            .map((videoId) => videosById[videoId])
+            .filter((v): v is AnswerVideo => !!v);
           const extras = cited.slice(1);
           const searches = [
             ...people.filter((p) => text.includes(p)).map((p) => ["Pessoa", p]),
@@ -200,11 +269,11 @@ const Answer: React.FC = () => {
                 className={`flex flex-col gap-4 ${cited.length ? `lg:row-start-1 lg:row-span-2 lg:self-start ${textColumn}` : "max-w-[860px]"}`}
               >
                 <p className="font-regular text-xl md:text-2xl leading-[1.35] tracking-[-0.01em] text-color-1/80">
-                  {renderText(first)}
+                  {renderText(first, 0, paragraph.links)}
                 </p>
                 {rest && (
                   <p className="font-regular text-[17px] leading-[1.6] text-color-1/70">
-                    {renderText(rest)}
+                    {renderText(rest, restStart, paragraph.links)}
                   </p>
                 )}
 

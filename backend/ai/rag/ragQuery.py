@@ -393,7 +393,20 @@ def verify_answer_links(answer, prompt):
         logger.info('Dropped mismatched link in answer: %r -> %s', title, link)
         return title
 
-    return _ANSWER_LINK_RE.sub(_check, answer)
+    return strip_broken_links(_ANSWER_LINK_RE.sub(_check, answer))
+
+
+# "[Adufe](link)" (a placeholder instead of a URL) and a bare "[Title]": both
+# seen in Qwen answers once there were many titles without links in context.
+_PLACEHOLDER_LINK_RE = re.compile(r'\[([^\]]+)\]\((?!https?://)[^)]*\)')
+_BARE_BRACKETS_RE = re.compile(r'\[([^\]]+)\](?!\()')
+
+
+def strip_broken_links(answer):
+    """Keeps the text of a link that has no real URL, so the reader never sees
+    markdown brackets. Real links "[Title](https://...)" are left alone."""
+    answer = _PLACEHOLDER_LINK_RE.sub(r'\1', answer or '')
+    return _BARE_BRACKETS_RE.sub(r'\1', answer)
 
 
 # ==================================================
@@ -408,6 +421,17 @@ def _answer_cache_key(question, history):
         'prompt': PROMPT_VERSION,
     }, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
+
+def get_cached_answer(question, history=None):
+    """The cached answer for this question + history, or None. Lets the job
+    queue finish a repeated question at once instead of queuing it."""
+    cache_key = _answer_cache_key(question, history)
+    with _answer_cache_lock:
+        cached = _answer_cache.get(cache_key)
+        if cached and time.monotonic() - cached[0] < ANSWER_CACHE_TTL_SECONDS:
+            return cached[1]
+    return None
 
 
 def clear_answer_cache():

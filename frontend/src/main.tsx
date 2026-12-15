@@ -26,7 +26,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/sobre" element={<About />} />
           <Route path="/explorar" element={<Explore />} />
           <Route path="/projetos/:id" element={<Project />} />
-          <Route path="/pergunta" element={<Answer />} />
+          <Route path="/pergunta/:id" element={<Answer />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

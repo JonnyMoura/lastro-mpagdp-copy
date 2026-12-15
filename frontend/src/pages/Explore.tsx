@@ -8,7 +8,6 @@ import LoadingState from "../components/LoadingState";
 import { useChat } from "../composables/useChat";
 import { useContentReady } from "../composables/usePageTransition";
 import { getRandomProjects } from "../requests/requests";
-import { PERGUNTA } from "../data/pergunta";
 
 const searchLoadingMessages = [
   ["A", "procurar..."],
@@ -18,9 +17,50 @@ const searchLoadingMessages = [
   ["A", "finalizar..."],
 ];
 
+// "Perguntar" item (the list markup used across the site), pointing at the
+// model answer started with this message's prompt.
+const AnswerLinks: React.FC<{
+  msg: ChatMessage;
+  onOpen: (id: string) => void;
+}> = ({ msg, onOpen }) => {
+  if (msg.answerError) {
+    return (
+      <div className="p-6 rounded-xl border border-red-500/30 bg-red-500/5 mt-2">
+        <p className="text-body-1 text-color-1 mb-2">{msg.prompt}</p>
+        <p className="text-note-3 text-red-500">{msg.answerError}</p>
+      </div>
+    );
+  }
+  if (!msg.answerId) return null;
+  return (
+    <div className="max-w-[860px] flex flex-col gap-4 pt-6 pb-6">
+      <span className="font-mono-regular text-xs uppercase tracking-[0.1em] text-color-2">
+        Perguntar
+      </span>
+      <ul className="border-b border-color-2/25">
+        <li className="border-t border-color-2/25">
+          <button
+            type="button"
+            onClick={() => onOpen(msg.answerId!)}
+            className="group w-full flex items-center gap-4 md:gap-6 py-4 text-left cursor-pointer"
+          >
+            <span className="flex-1 font-regular text-xl md:text-2xl leading-[1.35] tracking-[-0.01em] text-color-1 group-hover:underline underline-offset-4 decoration-1">
+              {msg.prompt}
+            </span>
+            <span className="font-mono-regular text-base text-color-1 transition-transform duration-150 group-hover:translate-x-1">
+              →
+            </span>
+          </button>
+        </li>
+      </ul>
+    </div>
+  );
+};
+
 const Explore: React.FC = () => {
   const { messages, isLoading, addMessage } = useChat();
   const navigate = useNavigate();
+  const openAnswer = (id: string) => navigate(`/pergunta/${id}`);
 
   useContentReady(true);
   const [headerHeights, setHeaderHeights] = useState<Record<number, number>>(
@@ -137,43 +177,22 @@ const Explore: React.FC = () => {
       <CookiePopup />
 
       <div
-        className={`fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-[1440px] px-[var(--grid-x-padding-mobile)] md:px-[var(--grid-x-padding-desktop)] transition-opacity duration-250 ease-out z-0 ${
+        className={`fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-center transition-opacity duration-250 ease-out z-0 ${
           messages.length > 0 || isLoading
             ? "opacity-0 pointer-events-none"
             : "opacity-100"
         }`}
       >
-        <div className="max-w-[860px] flex flex-col gap-4">
-          <span className="font-mono-regular text-xs uppercase tracking-[0.1em] text-color-2">
-            Perguntar
-          </span>
-          <ul className="border-b border-color-2/25">
-            <li className="border-t border-color-2/25">
-              <button
-                type="button"
-                onClick={() => navigate("/pergunta")}
-                className="group w-full flex items-center gap-4 md:gap-6 py-4 text-left cursor-pointer"
-              >
-                <span className="flex-1 font-regular text-xl md:text-2xl leading-[1.35] tracking-[-0.01em] text-color-1 group-hover:underline underline-offset-4 decoration-1">
-                  {PERGUNTA.question}
-                </span>
-                <span className="font-mono-regular text-base text-color-1 transition-transform duration-150 group-hover:translate-x-1">
-                  →
-                </span>
-              </button>
-            </li>
-          </ul>
-          <p className="font-regular text-sm text-color-2">
-            Escreva na barra de pesquisa ou{" "}
-            <button
-              onClick={handleStartExploring}
-              className="text-color-1 hover:underline underline-offset-4 cursor-pointer"
-            >
-              clique aqui
-            </button>{" "}
-            para começar.
-          </p>
-        </div>
+        <p className="text-body-1 text-color-1">
+          <span className="opacity-50">Escreva na barra de pesquisa ou </span>
+          <button
+            onClick={handleStartExploring}
+            className="text-color-1 opacity-50 hover:opacity-100 underline transition-opacity duration-300 cursor-pointer"
+          >
+            clique aqui
+          </button>
+          <span className="opacity-50"> para começar.</span>
+        </p>
       </div>
 
       <div className="relative">
@@ -219,6 +238,8 @@ const Explore: React.FC = () => {
                   </div>
                 </div>
 
+                <AnswerLinks msg={msg} onOpen={openAnswer} />
+
                 {msg.results.map((projects, resultIdx) => {
                   if (projects && projects.length > 0) {
                     const title =
@@ -258,6 +279,7 @@ const Explore: React.FC = () => {
                 Não foi possível comunicar com o servidor. Tente novamente mais
                 tarde.
               </p>
+              {msg.answerId && <AnswerLinks msg={msg} onOpen={openAnswer} />}
             </div>
           );
         })}

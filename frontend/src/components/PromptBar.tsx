@@ -69,8 +69,14 @@ const PromptBar = () => {
   const [isFading, setIsFading] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
-  const { messages, addMessage, clearMessages, isLoading, setIsLoading } =
-    useChat();
+  const {
+    messages,
+    addMessage,
+    clearMessages,
+    isLoading,
+    setIsLoading,
+    beginAnswer,
+  } = useChat();
   const ip = usePublicIP(cookieAccepted);
 
   const isProjectPage = /^\/projetos\/\d+$/.test(location.pathname);
@@ -132,6 +138,9 @@ const PromptBar = () => {
 
     setIsLoading(true);
 
+    // The model answer runs in the background alongside the search.
+    const answer = beginAnswer(prompt, currentProjectId);
+
     try {
       const response = await sendQuery({
         cookieConsent: cookieAccepted,
@@ -149,11 +158,12 @@ const PromptBar = () => {
         descriptions: response.descriptions,
         results: response.results,
         contextProject: response.contextProject,
+        ...(await answer),
       });
       setInput("");
     } catch (err) {
       console.error(err);
-      addMessage({ prompt });
+      addMessage({ prompt, ...(await answer) });
       setInput("");
     } finally {
       setIsLoading(false);
