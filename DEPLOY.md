@@ -23,7 +23,7 @@ This version replaces the old guide, which was written for the self-hosted Qwen 
 ## 1. Before deploying (on the development machine)
 
 1. Merge the working branch into the branch the server will pull from.
-2. `requirements.txt` lists only the packages the backend uses directly, each pinned to the tested version. If you add or upgrade one, test locally first and then update its line. `pip freeze > requirements.txt` also works (the current Windows venv freezes to 61 packages that all install on Linux), but it copies everything that happens to be in the venv, so check the result before committing it.
+2. `requirements.txt` is a full `pip freeze` of the tested venv (61 packages, every one pinned; all install on Linux with Python 3.11–3.13). If you add or upgrade a package, test locally first, then run `pip freeze > requirements.txt` again and check the diff before committing it. On Windows PowerShell 5.1 use `pip freeze | Out-File -Encoding ascii requirements.txt`, because plain `>` writes UTF-16, which pip on Linux cannot read.
 
 The repository already contains the database (`backend/database/lastro.db`) and the semantic-search vectors (`backend/database/embeddings/`), so nothing has to be copied by hand.
 
@@ -45,7 +45,7 @@ sudo apt update
 sudo apt install -y caddy
 ```
 
-Install the Python tools. Use the system Python of Ubuntu 24.04 (3.12), Debian 12 (3.11) or Debian 13 (3.13). For all three, every package in `requirements.txt` has a ready-made Linux build, so nothing needs to compile.
+Install the Python tools. The backend needs **Python 3.11, 3.12 or 3.13**: for these, every package in `requirements.txt` has a ready-made Linux build. On **Python 3.14** (newer Ubuntu releases), `numpy`, `scipy` and `contourpy` have no such build, and pip fails trying to compile scipy ("Unknown compiler(s): gfortran"). Section 4 shows how to use Python 3.12 in that case.
 
 ```bash
 sudo apt install -y python3-pip python3-dev python3-venv build-essential libssl-dev libffi-dev python3-setuptools
@@ -78,17 +78,37 @@ There is no Qwen model to pull, and no `generateModel.py` / `generateRouterModel
 cd /home/admin
 git clone <repository URL> lastro-mpagdp
 cd lastro-mpagdp/backend
+python3 --version
+```
+
+If it says 3.11, 3.12 or 3.13, create the environment with the system Python:
+
+```bash
 python3 -m venv env
 source env/bin/activate
 pip install -r requirements.txt
 ```
+
+If it says 3.14 or newer, use Python 3.12 through `uv`, which installs its own Python in your home folder and leaves the system one alone:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+source $HOME/.local/bin/env
+uv python install 3.12
+uv venv --seed --python 3.12 env
+source env/bin/activate
+python --version                  # Python 3.12.x
+pip install -r requirements.txt
+```
+
+Either way, the install should only download packages. If pip starts compiling ("Preparing metadata … meson"), the Python version is wrong.
 
 Keep the live database **outside** the git checkout. The nightly update writes to it, and inside the checkout that blocked `git pull`, which is why the old guide needed `git restore .`.
 
 ```bash
 sudo mkdir -p /var/lib/lastro
 sudo cp database/lastro.db /var/lib/lastro/lastro.db
-sudo chown -R admin:admin /var/lib/lastro
+sudo chown -R admin: /var/lib/lastro   # "admin:" = admin's own login group (on Webdock there is no group called "admin")
 ```
 
 Create the configuration file:
@@ -204,9 +224,9 @@ Wants=network-online.target ollama.service
 
 [Service]
 User=admin
-Group=admin
 WorkingDirectory=/home/admin/lastro-mpagdp/backend
 Environment="PATH=/home/admin/lastro-mpagdp/backend/env/bin:/usr/bin"
+Environment="PYTHONUNBUFFERED=1"
 ExecStart=/home/admin/lastro-mpagdp/backend/env/bin/gunicorn -c gunicorn.conf.py app:app
 Restart=on-failure
 RestartSec=10

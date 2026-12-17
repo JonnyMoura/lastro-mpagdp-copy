@@ -17,7 +17,11 @@ export async function getRandomProjects(count: number) {
 }
 
 export async function getProjectCount() {
-  return await getRequest<{ project_count: number }>("/project-count");
+  return await getRequest<{
+    project_count: number;
+    author_count?: number;
+    municipality_count?: number;
+  }>("/project-count");
 }
 
 export async function sendQuery(data: {

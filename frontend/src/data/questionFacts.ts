@@ -8,6 +8,7 @@ export const answerPeople = (videos: AnswerVideo[]) =>
 export const answerCategories = (videos: AnswerVideo[]) =>
   Object.entries(
     videos.reduce<Record<string, number>>((acc, v) => {
+      if (!v.category?.trim()) return acc; // some videos have no category
       acc[v.category] = (acc[v.category] || 0) + 1;
       return acc;
     }, {}),
