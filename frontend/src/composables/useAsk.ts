@@ -8,7 +8,8 @@ import { sendQuery } from "../requests/requests";
 
 export function useAsk() {
   const navigate = useNavigate();
-  const { messages, addMessage, isLoading, setIsLoading } = useChat();
+  const { messages, addMessage, isLoading, setIsLoading, beginAnswer } =
+    useChat();
   const [cookieAccepted, setCookieAccepted] = useState(false);
   const ip = usePublicIP(cookieAccepted);
 
@@ -22,6 +23,9 @@ export function useAsk() {
 
     navigate("/explorar");
     setIsLoading(true);
+
+    // The model answer runs in the background alongside the search.
+    const answer = beginAnswer(text, projectId);
 
     try {
       const response = await sendQuery({
@@ -39,10 +43,11 @@ export function useAsk() {
         descriptions: response.descriptions,
         results: response.results,
         contextProject: response.contextProject,
+        ...(await answer),
       });
     } catch (err) {
       console.error(err);
-      addMessage({ prompt: text });
+      addMessage({ prompt: text, ...(await answer) });
     } finally {
       setIsLoading(false);
     }

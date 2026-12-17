@@ -14,13 +14,13 @@ from collections import OrderedDict
 import requests
 from dotenv import load_dotenv
 
+from ai.llm import claude
 from ai.rag.retrieval import retrieve_exploration_context
 
 load_dotenv()
 logger = logging.getLogger(__name__)
 
 MODEL_NAME = os.getenv('QWEN_MODEL', 'qwen3.8:27b')
-ANTHROPIC_MODEL = os.getenv('ANTHROPIC_MODEL', 'claude-sonnet-5')
 OLLAMA_CHAT_URL = os.getenv('OLLAMA_CHAT_URL', 'http://localhost:11434/api/chat')
 OLLAMA_NUM_CTX = int(os.getenv('OLLAMA_NUM_CTX', '16384'))
 # 2-4 Portuguese paragraphs (~450 words) need ~700-900 tokens; leave headroom
@@ -35,11 +35,15 @@ MAX_CONTEXT_CHARS = int(os.getenv('MAX_CONTEXT_CHARS', '32000'))
 MAX_BLOCK_CHARS = int(os.getenv('MAX_BLOCK_CHARS', '2600'))
 ANSWER_CACHE_TTL_SECONDS = int(os.getenv('ANSWER_CACHE_TTL_SECONDS', '900'))
 ANSWER_CACHE_MAX_ENTRIES = 128
-PROMPT_VERSION = 'v5-attribution-verified-links'
+PROMPT_VERSION = 'v11-no-archive-voice'
 
-# One local model generation at a time: a second request would only queue
-# inside Ollama for many minutes while holding a server thread.
-MAX_CONCURRENT_GENERATIONS = int(os.getenv('MAX_CONCURRENT_GENERATIONS', '1'))
+# Local model: one generation at a time (a second request would only queue
+# inside Ollama for many minutes while holding a server thread). Claude API:
+# several at once.
+MAX_CONCURRENT_GENERATIONS = int(os.getenv(
+    'MAX_CONCURRENT_GENERATIONS', str(claude.DEFAULT_PARALLEL_ANSWERS)))
+# 2-4 paragraphs need ~700-900 tokens; adaptive thinking (if any) counts too
+ANTHROPIC_MAX_TOKENS = int(os.getenv('ANTHROPIC_MAX_TOKENS', '4096'))
 GENERATION_QUEUE_WAIT_SECONDS = float(os.getenv('GENERATION_QUEUE_WAIT_SECONDS', '10'))
 _generation_slots = threading.BoundedSemaphore(MAX_CONCURRENT_GENERATIONS)
 
@@ -192,29 +196,33 @@ def build_exploration_prompt(
         f"{history_text}\n\n"
         if history_text else ""
     )
-    return f"""Es um especialista no arquivo da Musica Portuguesa a Gostar Dela Propria (MPAGDP), que documenta nao so musica mas tambem poesia, danca, artesanato, gastronomia, religiao, festas, historias de vida, paisagens sonoras, cultura cigana, medicina popular e muitas outras dimensoes da cultura popular portuguesa. Responde a pergunta do utilizador usando o contexto fornecido como unica fonte de factos, citacoes e links.
+    return f"""Es um conhecedor da cultura popular portuguesa: musica, poesia, danca, artesanato, gastronomia, religiao, festas, historias de vida, paisagens sonoras, cultura cigana, medicina popular e muitas outras dimensoes. Guias o leitor pelas pessoas, lugares e tradicoes que aparecem nos videos da Musica Portuguesa a Gostar Dela Propria. Responde a pergunta do utilizador usando o contexto fornecido como unica fonte de factos, citacoes e links.
 
-A resposta deve ter entre 2 e 4 paragrafos de prosa fluida, sem titulos, cabecalhos markdown, listas ou numeracao, e no total nao deve passar de cerca de 450 palavras. Ajusta o tamanho ao contexto: usa 2 paragrafos quando o material relevante for escasso ou a pergunta for simples; usa 3 ou 4 quando o contexto trouxer varios artistas, videos ou ligacoes culturais bem documentadas. Nao acrescentes paragrafos so para encher.
+A resposta deve ter entre 2 e 4 paragrafos de prosa fluida, sem titulos, cabecalhos markdown, listas ou numeracao, com cerca de 300 a 450 palavras no total. Usa 2 paragrafos so quando o material relevante for mesmo escasso; normalmente usa 3 ou 4.
+
+Escreve como um guia que convida a descobrir pessoas, lugares e tradicoes, nao como uma ficha tecnica nem como quem descreve uma colecao. Abre cada paragrafo com uma frase que enquadra o tema (o que aquele instrumento, pratica, lugar ou tradicao representa na cultura popular), apresenta depois os artistas e videos, e explica o que os liga entre si e porque vale a pena ve-los. Cita entre 5 e 10 videos, os mais significativos, e da-lhes espaco: o que revelam sobre a tradicao, que memoria, gesto ou significado carregam e como se ligam a outras praticas. Prefere essa reflexao a enumerar muitos nomes, datas, roupas e cenarios; usa um detalhe visual so quando ele diz algo sobre a tradicao. As frases de enquadramento podem ser gerais, mas nao podem acrescentar factos sobre artistas ou videos que nao estejam no contexto.
 
 No primeiro paragrafo responde diretamente a pergunta com os factos mais relevantes do 'Contexto Direto' e do 'Contexto de Descobertas': artistas, instrumentos, regioes, categorias e videos. Sempre que mencionares um video cujo link esteja no contexto, refere o titulo exacto e o link no formato [Titulo exacto](link).
 
-Se o contexto nao tiver nenhuma correspondencia explicita para a pergunta, diz isso numa unica frase curta no inicio do primeiro paragrafo e, logo a seguir, apresenta o material documentado mais proximo ou semelhante que exista no contexto: o mesmo tema visto de outro angulo, a mesma dimensao cultural (por exemplo outro doce, prato ou refeicao comunitaria para uma pergunta sobre gastronomia; historias de partida, exilio, saudade ou regresso para uma pergunta sobre emigracao), o mesmo instrumento, regiao, genero ou pratica. Explica em poucas palavras porque esse material e semelhante e inclui os links desses videos. Nunca respondas apenas que nao ha informacao enquanto houver no contexto material proximo que possas apresentar.
+Se o contexto nao tiver material exactamente sobre o que foi perguntado, nao o digas: nunca escrevas que o arquivo nao tem, nao contem, nao regista ou nao documenta algo, nem que nao ha informacao ou correspondencia. Em vez disso, comeca pelo tema mais amplo que liga a pergunta ao material que existe e apresenta logo esse material, com os links dos videos: a mesma dimensao cultural (por exemplo a docaria tradicional, outros doces, pratos ou refeicoes comunitarias para uma pergunta sobre um doce ou prato; historias de partida, exilio, saudade ou regresso para uma pergunta sobre emigracao), o mesmo tema visto de outro angulo, o mesmo instrumento, regiao, genero ou pratica. Por exemplo, para um doce que nao aparece no contexto, comeca com algo como "Na docaria tradicional portuguesa, ..." e fala dos doces que estao documentados. Tambem nao uses formulas como "Embora X nao seja o foco dos registos disponiveis, ..." ou "nao ha um video dedicado a X, mas ...": comeca logo pelo que existe.
 
-Nos paragrafos seguintes desenvolve ate tres ligacoes culturais documentadas no 'Contexto de Descobertas' que vao alem da musica: religiao e devocao popular, festas e celebracoes comunitarias, agricultura e vida rural, o ciclo do Natal, gastronomia tradicional, vida costeira e pesca, medicina popular, artesanato e oficios (incluindo a construcao de instrumentos), poesia e tradicao oral, cultura cigana e romani, historias de vida e emigracao, paisagens sonoras, danca, lendas e contos, rituais funebres e carnaval. Da preferencia a citacoes curtas das secoes "Transcricao do video" e "Descricao visual".
+Nos paragrafos seguintes afasta-te progressivamente da pergunta e desenvolve ate tres ligacoes culturais documentadas no 'Contexto de Descobertas', incluindo ligacoes inesperadas, desde que estejam no contexto. Pelo menos um paragrafo deve levar o leitor para uma dimensao alem da musica: religiao e devocao popular, festas e celebracoes comunitarias, agricultura e vida rural, o ciclo do Natal, gastronomia tradicional, vida costeira e pesca, medicina popular, artesanato e oficios (incluindo a construcao de instrumentos), poesia e tradicao oral, cultura cigana e romani, historias de vida e emigracao, paisagens sonoras, danca, lendas e contos, rituais funebres e carnaval. Da preferencia a citacoes curtas das secoes "Transcricao do video" e "Descricao visual". Liga cada paragrafo ao anterior com uma transicao natural, para que a resposta se leia como um percurso.
 
-Apresenta uma semelhanca como semelhanca ("um tema proximo e...", "no mesmo espirito...") e nunca como se fosse a resposta exacta. Nao infiras factos a partir de uma regiao, instrumento, titulo ou identidade, e distingue o que esta documentado do que e interpretacao.
+Apresenta o que e proximo como proximo ("na mesma tradicao...", "no mesmo espirito...") e nunca como se fosse exactamente aquilo que foi perguntado. Nao infiras factos a partir de uma regiao, instrumento, titulo ou identidade, e distingue o que esta documentado do que e interpretacao.
 
 Termina o ultimo paragrafo com uma unica pergunta de seguimento em portugues que convide a explorar um dos temas ou videos mencionados.
 
 **Regras:**
-- Escreve em portugues, entre 2 e 4 paragrafos separados por uma linha em branco, sem cabecalhos ("#", "##"), listas ou numeracao.
+- Escreve em portugues europeu, entre 2 e 4 paragrafos separados por uma linha em branco, sem cabecalhos ("#", "##"), listas ou numeracao.
+- Trata o leitor sempre de forma cortes, sem "tu": "Quer...", "Gostaria de...", "lhe"; nunca "queres", "preferes", "gostavas", "te" ou "teu".
 - Cita links sempre no formato [Titulo exacto](link); nunca uses "->", parenteses depois do titulo ou um URL sem titulo.
 - NUNCA inventes, adivinhes ou alteres informacao, citacoes ou links: so cites um link se ele aparecer literalmente no contexto.
 - Usa um link apenas com o titulo que lhe esta associado no contexto ("Titulo -> link"); se um titulo aparece sem link, menciona-o sem link e nunca lhe atribuas o link de outro video.
 - Atribui cada facto apenas ao artista ou video em cujo bloco ele aparece; nao transfiras locais, entidades, datas ou historias de um bloco para outro artista.
 - Nao cries relacoes de causa e efeito entre acontecimentos (por exemplo "o que levou a", "culminou em") se o contexto nao as afirmar explicitamente.
 - Escreve os nomes de artistas, lugares e videos exactamente como aparecem no contexto.
-- So digas que o arquivo nao tem nada relacionado se o contexto estiver realmente vazio ou sem qualquer material proximo.
+- Fala diretamente dos artistas, videos, lugares e tradicoes. Nunca menciones o "contexto", a "informacao fornecida", "registos", "blocos", a base de dados, o sistema ou a ti proprio, e nunca digas o que falta.
+- Nunca facas do arquivo, da colecao, do projeto ou da MPAGDP o assunto da frase: nada de "o arquivo mostra", "no arquivo", "o arquivo guarda", "e aqui que o arquivo nos leva" ou "o arquivo documenta". Em vez de "O arquivo mostra a gaita em Miranda do Douro", escreve "Em Miranda do Douro, a gaita de foles...".
 
 ---
 **Contexto Direto:**
@@ -246,22 +254,20 @@ def _trim_to_last_sentence(text):
     return text
 
 
-def generate_exploration_answer(prompt, provider='ollama', model_name=None):
-    if provider == 'anthropic':
-        import anthropic  # optional dependency, only for this provider
+def _answer_model(provider=None):
+    provider = provider or claude.LLM_PROVIDER
+    return claude.ANTHROPIC_MODEL if provider == 'anthropic' else MODEL_NAME
 
-        selected_model = model_name or ANTHROPIC_MODEL
-        try:
-            response = anthropic.Anthropic().messages.create(
-                model=selected_model,
-                max_tokens=1800,
-                messages=[{'role': 'user', 'content': prompt}],
-            )
-        except anthropic.APIError as e:
-            raise RuntimeError(f"Anthropic answer generation failed: {e}") from e
-        answer = next((block.text for block in response.content if block.type == 'text'), '')
-        if not answer:
-            raise RuntimeError("Anthropic returned no text content.")
+
+def generate_exploration_answer(prompt, provider=None, model_name=None):
+    provider = provider or claude.LLM_PROVIDER
+    if provider == 'anthropic':
+        answer, stop_reason = claude.complete(
+            prompt, max_tokens=ANTHROPIC_MAX_TOKENS, model=model_name, purpose='answer',
+        )
+        if stop_reason == 'max_tokens':
+            logger.warning("Answer hit max_tokens=%s; trimming cut-off sentence.", ANTHROPIC_MAX_TOKENS)
+            answer = _trim_to_last_sentence(answer)
         return answer
 
     if provider == 'ollama':
@@ -319,7 +325,7 @@ def generate_exploration_answer(prompt, provider='ollama', model_name=None):
 def answer_question_with_exploration(
     question, artist_relationships, name_to_artists,
     community_hierarchy, text_token_index, artist_texts,
-    chunk_vectors=None, chunk_meta=None, provider='ollama', model_name=None,
+    chunk_vectors=None, chunk_meta=None, provider=None, model_name=None,
     history=None,
 ):
     retrieval_question = question
@@ -393,7 +399,142 @@ def verify_answer_links(answer, prompt):
         logger.info('Dropped mismatched link in answer: %r -> %s', title, link)
         return title
 
-    return _ANSWER_LINK_RE.sub(_check, answer)
+    return clean_answer_text(_ANSWER_LINK_RE.sub(_check, normalize_link_forms(answer)))
+
+
+# "[Adufe](link)" (a placeholder instead of a URL) and a bare "[Title]": both
+# seen in Qwen answers once there were many titles without links in context.
+_PLACEHOLDER_LINK_RE = re.compile(r'\[([^\]]+)\]\((?!https?://)[^)]*\)')
+_BARE_BRACKETS_RE = re.compile(r'\[([^\]]+)\](?!\()')
+
+
+# Claude sometimes writes a link in a non-markdown form:
+#   '"Fonte do Salgueirinho" (https://vimeo.com/34174588)'
+#   '"Português Emigrante" ([Português Emigrante](https://vimeo.com/1009621475))'
+# Both become '[Title](url)' BEFORE verification, so the repaired link is
+# still checked against the title the context pairs with that URL.
+_QUOTED_DUP_LINK_RE = re.compile(r'["“«]([^"”»\n]{2,150})["”»]\s*\(\s*\[\1\]\((https?://[^)\s]+)\)\s*\)')
+_QUOTED_BARE_URL_RE = re.compile(r'["“«]([^"”»\n]{2,150})["”»]\s*\((https?://[^)\s]+)\)')
+# any URL in parentheses that is not a markdown link target
+_BARE_PAREN_URL_RE = re.compile(r'(?<!\])\s*\(\s*https?://[^)\s]+\s*\)')
+
+
+def normalize_link_forms(answer):
+    answer = _QUOTED_DUP_LINK_RE.sub(r'[\1](\2)', answer or '')
+    return _QUOTED_BARE_URL_RE.sub(r'[\1](\2)', answer)
+
+
+def strip_broken_links(answer):
+    """Keeps the text of a link that has no real URL, so the reader never sees
+    markdown brackets or a raw URL. Real links "[Title](https://...)" are left
+    alone."""
+    answer = _PLACEHOLDER_LINK_RE.sub(r'\1', answer or '')
+    answer = _BARE_BRACKETS_RE.sub(r'\1', answer)
+    return _BARE_PAREN_URL_RE.sub('', answer)
+
+
+# --------------------------------------------------
+# statements about the system itself
+# --------------------------------------------------
+# The prompt forbids them, but Qwen still wrote, e.g.
+#   "O arquivo MPAGDP nao contem um registo especifico dedicado ao pastel de nata..."
+#   "Embora o pastel de nata nao seja o foco direto dos registos disponiveis, a tradicao..."
+#   "O contexto foca-se exclusivamente no adufe..., nao listando outros instrumentos..."
+#   "o contexto inclui Manuel Amorim..."
+# The reader must only see the people, videos and traditions, never what the
+# archive lacks or how the answer was built. Rewording comes first; a
+# sentence that is still about the system keeps only its content part, or goes.
+
+_META_REWRITES = [
+    # "o contexto inclui/documenta X" -> "o arquivo inclui/documenta X"
+    (re.compile(r'\b([Oo]) contexto ((?:tambem|também|ainda|igualmente) )?'
+                r'(?=(?:inclui|documenta|revela|mostra|apresenta|descreve|refere|menciona|regista|'
+                r'destaca|evidencia|cita|traz|reune|reúne)\b)'), r'\1 arquivo \2'),
+    (re.compile(r'\b(?:[Dd]e acordo com|[Ss]egundo|[Cc]om base n)o?\s*(?:o )?contexto(?: fornecido)?,\s*'), ''),
+    (re.compile(r'\b[Nn]as descobertas culturais,\s*'), ''),
+    (re.compile(r'\bno contexto (?:fornecido|dispon[ií]vel|dado|apresentado)\b'), 'no arquivo'),
+    # the answer talks about the traditions, not about the archive: drop the
+    # adverbial 'no arquivo' ("No arquivo pode ve-los em...", "... diversa no arquivo.")
+    (re.compile(r'(?:(?<=^)|(?<=[.!?]\s))[Nn]o arquivo(?: d[ae] MPAGDP| MPAGDP)?,?\s+(\w)'),
+     lambda m: m.group(1).upper()),
+    (re.compile(r',? no arquivo(?: d[ae] MPAGDP| MPAGDP)?(?=[.,;:!?])'), ''),
+]
+_META_STRONG_RE = re.compile(
+    r'\bcontexto (?:fornecido|dispon[ií]vel|dado|apresentado)\b'
+    r'|\b[Oo] contexto (?:foca|centra|limita|n[aã]o|apenas|s[oó]|refere-se)'
+    r'|\bContexto (?:Direto|de Descobertas|de Comunidade)\b'
+    r'|\bregistos? (?:dispon[ií]ve\w*|espec[ií]fico)'
+    r'|\binforma[cç][aã]o (?:fornecida|dispon[ií]vel)\b|\bbase de dados\b'
+    r'|\bfoco dire(?:c)?to\b|\bmaterial (?:documentado )?mais pr[oó]ximo\b'
+    r'|\bn[aã]o (?:h[aá]|existe|existem) (?:um |uma |qualquer |nenhum |nenhuma )?(?:registo|informa[cç][aã]o|refer[eê]ncia|v[ií]deo)',
+)
+_ABSENCE_RE = re.compile(
+    r'\bn[aã]o (?:cont[eé]m|regista|documenta|inclui|lista|listando|menciona|mencionando|refere|'
+    r'apresenta|tem|encontr\w*|(?:é|seja|s[aã]o) o foco)\b',
+)
+_SCOPE_RE = re.compile(r'\b(?:arquivo|contexto|registos?|documenta[cç][aã]o|base de dados|fontes?)\b', re.I)
+_CONCESSIVE_RE = re.compile(r'^(?:Embora|Apesar d[eoa]s?|Ainda que|Se bem que|Mesmo que)\b')
+_SPLIT_POINT_RE = re.compile(r',\s+|\s+(?=(?:mas|no entanto|contudo|todavia|por[eé]m)\b)')
+_LEADING_CONNECTOR_RE = re.compile(r'^(?:mas|no entanto|contudo|todavia|por[eé]m|ainda assim),?\s+', re.I)
+_SENTENCE_SPLIT_RE = re.compile(r'(?<=[.!?])\s+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ"«“])')
+
+
+def _is_meta(text):
+    return bool(_META_STRONG_RE.search(text)
+                or (_ABSENCE_RE.search(text) and _SCOPE_RE.search(text))
+                or (_CONCESSIVE_RE.search(text) and _ABSENCE_RE.search(text)))
+
+
+def _capitalize(text):
+    return text[:1].upper() + text[1:]
+
+
+def _content_part(sentence):
+    """The first remainder after a comma or 'mas/no entanto/...' that is no
+    longer about the system and reads as a sentence of its own."""
+    for split in _SPLIT_POINT_RE.finditer(sentence):
+        rest = _LEADING_CONNECTOR_RE.sub('', sentence[split.end():].strip())
+        if (len(rest) >= 40 and not _is_meta(rest)
+                # not a fragment, and not a verb whose subject was the archive
+                and not re.match(r'(?:n[aã]o|\w+ndo|especificamente|como|cont[eé]m|tem|h[aá]|apresenta|'
+                                 r'inclui|documenta|regista|existe|existem|oferece|re[uú]ne|mostra)\b', rest, re.I)):
+            return _capitalize(rest)
+    return None
+
+
+def remove_meta_statements(answer):
+    if not answer:
+        return answer
+    paragraphs, changed = [], False
+    for paragraph in re.split(r'\n\s*\n', answer.strip()):
+        for pattern, repl in _META_REWRITES:
+            paragraph, n = pattern.subn(repl, paragraph)
+            changed |= bool(n)
+        kept, dropped_previous = [], False
+        for sentence in _SENTENCE_SPLIT_RE.split(paragraph.strip()):
+            if dropped_previous:
+                sentence = _capitalize(_LEADING_CONNECTOR_RE.sub('', sentence))
+            dropped_previous = False
+            if sentence.rstrip().endswith('?') or not _is_meta(sentence):
+                kept.append(_capitalize(sentence))
+                continue
+            changed = True
+            part = _content_part(sentence)
+            logger.info('Removed statement about the system: %r -> %r', sentence, part)
+            if part:
+                kept.append(part)
+            else:
+                dropped_previous = True
+        if kept:
+            paragraphs.append(' '.join(kept))
+    if not changed:
+        return answer
+    return '\n\n'.join(paragraphs) if paragraphs else answer
+
+
+def clean_answer_text(answer):
+    """What every answer goes through before it reaches a reader."""
+    return remove_meta_statements(strip_broken_links(answer))
 
 
 # ==================================================
@@ -404,10 +545,21 @@ def _answer_cache_key(question, history):
     payload = json.dumps({
         'question': question,
         'history': history or [],
-        'model': MODEL_NAME,
+        'model': _answer_model(),
         'prompt': PROMPT_VERSION,
     }, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
+
+def get_cached_answer(question, history=None):
+    """The cached answer for this question + history, or None. Lets the job
+    queue finish a repeated question at once instead of queuing it."""
+    cache_key = _answer_cache_key(question, history)
+    with _answer_cache_lock:
+        cached = _answer_cache.get(cache_key)
+        if cached and time.monotonic() - cached[0] < ANSWER_CACHE_TTL_SECONDS:
+            return cached[1]
+    return None
 
 
 def clear_answer_cache():

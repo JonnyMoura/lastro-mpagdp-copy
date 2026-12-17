@@ -17,9 +17,50 @@ const searchLoadingMessages = [
   ["A", "finalizar..."],
 ];
 
+// "Perguntar" item (the list markup used across the site), pointing at the
+// model answer started with this message's prompt.
+const AnswerLinks: React.FC<{
+  msg: ChatMessage;
+  onOpen: (id: string) => void;
+}> = ({ msg, onOpen }) => {
+  if (msg.answerError) {
+    return (
+      <div className="p-6 rounded-xl border border-red-500/30 bg-red-500/5 mt-2">
+        <p className="text-body-1 text-color-1 mb-2">{msg.prompt}</p>
+        <p className="text-note-3 text-red-500">{msg.answerError}</p>
+      </div>
+    );
+  }
+  if (!msg.answerId) return null;
+  return (
+    <div className="max-w-[860px] flex flex-col gap-4 pt-6 pb-6">
+      <span className="font-mono-regular text-xs uppercase tracking-[0.1em] text-color-2">
+        Perguntar
+      </span>
+      <ul className="border-b border-color-2/25">
+        <li className="border-t border-color-2/25">
+          <button
+            type="button"
+            onClick={() => onOpen(msg.answerId!)}
+            className="group w-full flex items-center gap-4 md:gap-6 py-4 text-left cursor-pointer"
+          >
+            <span className="flex-1 font-regular text-xl md:text-2xl leading-[1.35] tracking-[-0.01em] text-color-1 group-hover:underline underline-offset-4 decoration-1">
+              {msg.prompt}
+            </span>
+            <span className="font-mono-regular text-base text-color-1 transition-transform duration-150 group-hover:translate-x-1">
+              →
+            </span>
+          </button>
+        </li>
+      </ul>
+    </div>
+  );
+};
+
 const Explore: React.FC = () => {
   const { messages, isLoading, addMessage } = useChat();
   const navigate = useNavigate();
+  const openAnswer = (id: string) => navigate(`/pergunta/${id}`);
 
   useContentReady(true);
   const [headerHeights, setHeaderHeights] = useState<Record<number, number>>(
@@ -197,6 +238,8 @@ const Explore: React.FC = () => {
                   </div>
                 </div>
 
+                <AnswerLinks msg={msg} onOpen={openAnswer} />
+
                 {msg.results.map((projects, resultIdx) => {
                   if (projects && projects.length > 0) {
                     const title =
@@ -236,6 +279,7 @@ const Explore: React.FC = () => {
                 Não foi possível comunicar com o servidor. Tente novamente mais
                 tarde.
               </p>
+              {msg.answerId && <AnswerLinks msg={msg} onOpen={openAnswer} />}
             </div>
           );
         })}

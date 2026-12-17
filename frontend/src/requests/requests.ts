@@ -25,3 +25,16 @@ export async function sendQuery(data: {
 }): Promise<QueryResponse> {
   return postRequest<QueryResponse>("/query", data);
 }
+
+export async function startAnswer(data: {
+  question: string;
+  history: { question: string; answer: string }[];
+  previousIds: string[];
+  projectId?: string;
+}): Promise<AnswerJob> {
+  return postRequest<AnswerJob>("/answers", data);
+}
+
+export async function getAnswer(id: string): Promise<AnswerJob> {
+  return getRequest<AnswerJob>(`/answers/${id}`);
+}

@@ -8,6 +8,7 @@ import math
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from functools import lru_cache
 
 import numpy as np
 
@@ -30,6 +31,13 @@ def _strip_accents(text):
     """
     normalized = unicodedata.normalize('NFD', text)
     return ''.join(c for c in normalized if unicodedata.category(c) != 'Mn')
+
+
+@lru_cache(maxsize=4096)
+def _strip_accents_short(text):
+    """Cached _strip_accents for the question text, which _find_name_match
+    receives once per candidate name (~25k times per question)."""
+    return _strip_accents(text)
 
 STOP_WORDS = {
     'the', 'a', 'an', 'is', 'are', 'was', 'were', 'what', 'which',
@@ -63,9 +71,25 @@ STOP_WORDS_PT = {
 ALL_STOP_WORDS = STOP_WORDS | STOP_WORDS_PT
 
 
+@lru_cache(maxsize=65536)
 def _tokenize(text):
+    """
+    Memoized: every query re-tokenizes the same artist texts (~30k calls per
+    question, ~60% of retrieval time when uncached). Returns a frozenset so a
+    caller can never mutate the shared cached value; set operators (&, |, -)
+    and set.update() accept it unchanged. Bounded LRU, so entries for texts
+    replaced by the nightly rebuild age out.
+    """
     cleaned = re.sub(r'[^\w\s]', '', _strip_accents(text.lower()))
-    return {t for t in cleaned.split() if t not in ALL_STOP_WORDS and len(t) > 2}
+    return frozenset(t for t in cleaned.split() if t not in ALL_STOP_WORDS and len(t) > 2)
+
+
+@lru_cache(maxsize=65536)
+def _name_pattern(name_lower):
+    """Compiled whole-word pattern for an accent-stripped name. re's own
+    cache holds only 512 patterns, far fewer than the ~25k names checked
+    per question, so without this every check recompiled its regex."""
+    return re.compile(r'\b' + re.escape(_strip_accents(name_lower)) + r'\b')
 
 
 def _find_name_match(text_lower, name_lower):
@@ -80,9 +104,7 @@ def _find_name_match(text_lower, name_lower):
     """
     if not name_lower:
         return None
-    text_norm = _strip_accents(text_lower)
-    name_norm = _strip_accents(name_lower)
-    return re.search(r'\b' + re.escape(name_norm) + r'\b', text_norm)
+    return _name_pattern(name_lower).search(_strip_accents_short(text_lower))
 
 
 def _span_covered(span, claimed_spans):
