@@ -91,25 +91,36 @@ sudo cp database/lastro.db /var/lib/lastro/lastro.db
 sudo chown -R admin:admin /var/lib/lastro
 ```
 
-Create the configuration from the template:
+Create the configuration file:
 
 ```bash
-cp .env.example .env
 nano .env
 ```
 
-The template already holds the production settings. Fill in the four secrets and add your frontend addresses:
+Paste this, fill in the four secrets and the frontend addresses, then save (Ctrl+O, Enter, Ctrl+X):
 
 ```ini
-VIMEO_TOKEN=...
-GOOGLE_SHEETS_URL=...
-ANTHROPIC_API_KEY=sk-ant-...
-ADMIN_TOKEN=<long random string>          # output of: openssl rand -hex 32
+# --- secrets ---
+VIMEO_TOKEN=
+GOOGLE_SHEETS_URL=
+ANTHROPIC_API_KEY=
+# generate with: openssl rand -hex 32
+ADMIN_TOKEN=
 
+# --- server ---
+DATABASE_PATH=/var/lib/lastro/lastro.db
+# exact frontend addresses, comma separated, no trailing slash
 ALLOWED_ORIGINS=https://lastro.net,https://www.lastro.net,https://YOUR-PROJECT.vercel.app
+TRUST_PROXY_HOPS=1
+ENABLE_EXPLORE_PAGE=0
+
+# --- models ---
+LLM_PROVIDER=anthropic
+ANTHROPIC_SEARCH_MODEL=claude-haiku-5-5
+OLLAMA_EMBED_URL=http://localhost:11434/api/embed
 ```
 
-Leave `DATABASE_PATH`, `TRUST_PROXY_HOPS`, `ENABLE_EXPLORE_PAGE`, `LLM_PROVIDER`, `ANTHROPIC_SEARCH_MODEL` and `OLLAMA_EMBED_URL` as the template sets them. The optional block at the end lists the defaults the code uses for everything else. Do not set `MAX_CONCURRENT_GENERATIONS`: it already matches `ANSWER_WORKERS`, and a lower value makes the answer workers wait for each other.
+Everything else uses the defaults in the code: `ANTHROPIC_MODEL=claude-sonnet-5-5`, `ANTHROPIC_EFFORT=low`, `ANSWER_WORKERS=4`, `ANSWER_QUEUE_MAX=20`, `RUN_SCHEDULER=1`. Add a line only to change one of them. Do not set `MAX_CONCURRENT_GENERATIONS`: it already matches `ANSWER_WORKERS`, and a lower value makes the answer workers wait for each other.
 
 Protect the file, since it holds the API key:
 
