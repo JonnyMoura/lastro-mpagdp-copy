@@ -15,12 +15,11 @@ type Mark =
   | { start: number; end: number; type: "search"; text: string }
   | { start: number; end: number; type: "video"; video: AnswerVideo };
 
-const removeLinks = (text: string) =>
-  text.replace(/"([^"]+)" \(https:\/\/vimeo\.com\/\d+\)/g, '"$1"');
-
-const splitFirstSentence = (text: string): [string, string] => {
+const splitFirstSentence = (text: string): [string, string, number] => {
   const match = text.match(/^([\s\S]+?[.!?]["”]?)\s+(?=[A-ZÀ-Ú"«])/);
-  return match ? [match[1], text.slice(match[0].length)] : [text, ""];
+  return match
+    ? [match[1], text.slice(match[0].length), match[0].length]
+    : [text, "", text.length];
 };
 
 const videoTitle = (video: AnswerVideo) =>
@@ -28,32 +27,34 @@ const videoTitle = (video: AnswerVideo) =>
 
 function findMarks(
   text: string,
-  videos: AnswerVideo[],
+  offset: number,
+  links: AnswerLink[],
+  videosById: Record<string, AnswerVideo>,
   searches: string[],
 ): Mark[] {
   const marks: Mark[] = [];
-  const addAll = (
-    needle: string,
-    make: (start: number, end: number) => Mark,
-  ) => {
-    let at = text.indexOf(needle);
-    while (at >= 0) {
-      marks.push(make(at, at + needle.length));
-      at = text.indexOf(needle, at + needle.length);
+  links.forEach((link) => {
+    const video = videosById[link.videoId];
+    const start = link.start - offset;
+    const end = link.end - offset;
+    if (video && start >= 0 && end <= text.length) {
+      marks.push({ start, end, type: "video", video });
     }
-  };
+  });
+  const videoMarks = [...marks];
+  const free = (start: number, end: number) =>
+    videoMarks.every((m) => end <= m.start || start >= m.end);
 
-  videos.forEach((video) =>
-    addAll(video.title, (start, end) => ({ start, end, type: "video", video })),
-  );
-  searches.forEach((search) =>
-    addAll(search, (start, end) => ({
-      start,
-      end,
-      type: "search",
-      text: search,
-    })),
-  );
+  searches.forEach((search) => {
+    let at = text.indexOf(search);
+    while (at >= 0) {
+      const end = at + search.length;
+      if (free(at, end)) {
+        marks.push({ start: at, end, type: "search", text: search });
+      }
+      at = text.indexOf(search, end);
+    }
+  });
 
   marks.sort((a, b) => a.start - b.start || b.end - a.end);
   return marks.filter((mark, i) => i === 0 || mark.start >= marks[i - 1].end);
@@ -66,52 +67,65 @@ interface AnswerViewProps {
 const AnswerView: React.FC<AnswerViewProps> = ({ answer }) => {
   const { ask, canAsk } = useAsk();
   const { paragraphs, videos, followUps } = answer;
+  const videosById = Object.fromEntries(videos.map((v) => [v.id, v]));
 
   const people = answerPeople(videos);
   const places = unique(
     videos
-      .flatMap((v) => [v.label, ...v.info.split(" · ")[0].split(", ")])
+      .flatMap((v) => [
+        v.label,
+        ...(v.places ?? v.info.split(" · ")[0].split(", ")),
+      ])
       .filter((p): p is string => !!p),
   );
 
   const categories = answerCategories(videos);
 
-  const renderText = (text: string): ReactNode[] => {
+  const renderText = (
+    text: string,
+    offset: number,
+    links: AnswerLink[],
+  ): ReactNode[] => {
     const nodes: ReactNode[] = [];
     let position = 0;
 
-    findMarks(text, videos, [...people, ...places]).forEach((mark, i) => {
-      if (mark.start > position) nodes.push(text.slice(position, mark.start));
-      const word = text.slice(mark.start, mark.end);
-      const punctuation =
-        text.slice(mark.end).match(/^[,.;:!?"”)]+/)?.[0] ?? "";
+    findMarks(text, offset, links, videosById, [...people, ...places]).forEach(
+      (mark, i) => {
+        if (mark.start > position) nodes.push(text.slice(position, mark.start));
+        const word = text.slice(mark.start, mark.end);
+        const punctuation =
+          text.slice(mark.end).match(/^[,.;:!?"”)]+/)?.[0] ?? "";
 
-      nodes.push(
-        <span key={i} className={punctuation ? "whitespace-nowrap" : undefined}>
-          {mark.type === "search" ? (
-            <button
-              type="button"
-              onClick={() => ask(mark.text)}
-              disabled={!canAsk}
-              className="inline p-0 text-left text-white hover:underline underline-offset-[3px] decoration-1 cursor-pointer disabled:cursor-wait"
-            >
-              {word}
-            </button>
-          ) : (
-            <Link
-              to={`/projetos/${mark.video.id}`}
-              className="hover:underline underline-offset-[3px] decoration-1"
-              style={{ color: categoryColor(mark.video.category) }}
-            >
-              {word}
-            </Link>
-          )}
-          {punctuation}
-        </span>,
-      );
+        nodes.push(
+          <span
+            key={i}
+            className={punctuation ? "whitespace-nowrap" : undefined}
+          >
+            {mark.type === "search" ? (
+              <button
+                type="button"
+                onClick={() => ask(mark.text)}
+                disabled={!canAsk}
+                className="inline p-0 text-left text-white hover:underline underline-offset-[3px] decoration-1 cursor-pointer disabled:cursor-wait"
+              >
+                {word}
+              </button>
+            ) : (
+              <Link
+                to={`/projetos/${mark.video.id}`}
+                className="hover:underline underline-offset-[3px] decoration-1"
+                style={{ color: categoryColor(mark.video.category) }}
+              >
+                {word}
+              </Link>
+            )}
+            {punctuation}
+          </span>,
+        );
 
-      position = mark.end + punctuation.length;
-    });
+        position = mark.end + punctuation.length;
+      },
+    );
 
     if (position < text.length) nodes.push(text.slice(position));
     return nodes;
@@ -150,11 +164,11 @@ const AnswerView: React.FC<AnswerViewProps> = ({ answer }) => {
 
       <main>
         {paragraphs.map((paragraph, idx) => {
-          const text = removeLinks(paragraph);
-          const [first, rest] = splitFirstSentence(text);
-          const cited = videos
-            .filter((v) => text.includes(v.title))
-            .sort((a, b) => text.indexOf(a.title) - text.indexOf(b.title));
+          const text = paragraph.text;
+          const [first, rest, restStart] = splitFirstSentence(text);
+          const cited = unique(paragraph.links.map((l) => l.videoId))
+            .map((videoId) => videosById[videoId])
+            .filter((v): v is AnswerVideo => !!v);
           const extras = cited.slice(1);
           const searches = [
             ...people.filter((p) => text.includes(p)).map((p) => ["Pessoa", p]),
@@ -187,11 +201,11 @@ const AnswerView: React.FC<AnswerViewProps> = ({ answer }) => {
                 className={`flex flex-col gap-4 ${cited.length ? `lg:row-start-1 lg:row-span-2 lg:self-start ${textColumn}` : "max-w-[860px]"}`}
               >
                 <p className="font-regular text-xl md:text-2xl leading-[1.35] tracking-[-0.01em] text-color-1/80">
-                  {renderText(first)}
+                  {renderText(first, 0, paragraph.links)}
                 </p>
                 {rest && (
                   <p className="font-regular text-[17px] leading-[1.6] text-color-1/70">
-                    {renderText(rest)}
+                    {renderText(rest, restStart, paragraph.links)}
                   </p>
                 )}
 

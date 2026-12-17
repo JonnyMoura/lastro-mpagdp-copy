@@ -5,8 +5,9 @@
 
 import subprocess
 import sys
+import os
 
-BASE_MODEL = 'llama3.2:3b'
+BASE_MODEL = os.getenv('QWEN_MODEL', 'qwen3.8:27b')
 CUSTOM_MODEL_NAME = 'context-router-lastro'
 
 def create_modelfile():

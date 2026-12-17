@@ -3,7 +3,7 @@ export const unique = (list: string[]) => [...new Set(list)];
 export const padCount = (n: number) => String(n).padStart(2, "0");
 
 export const answerPeople = (videos: AnswerVideo[]) =>
-  unique(videos.map((v) => v.author));
+  unique(videos.map((v) => v.author).filter(Boolean));
 
 export const answerCategories = (videos: AnswerVideo[]) =>
   Object.entries(

@@ -8,8 +8,16 @@ from database.models import serializeProjectMinimal
 from dataGen.descriptions import describeDirectSuggestion, describeDisruptiveSuggestion
 import random
 import asyncio
+import logging
+import os
 import re
 import unicodedata
+
+logger = logging.getLogger(__name__)
+
+# max projects returned per suggestion block (the page shows 10 at a time)
+SUGGESTION_BLOCK_LIMIT = int(os.getenv('SUGGESTION_BLOCK_LIMIT', '30'))
+_SELECT_COLUMNS = "id, title, author, category"
 
 # ignore when splitting by space
 wordsToIgnore = [
@@ -82,6 +90,9 @@ disruptiveOptions = [
     {"matchField": "author", "excludeField": "date"},
     {"matchField": "date", "excludeField": "author"},
 ]
+
+# column names are interpolated into SQL, so only these are ever accepted
+_ALLOWED_FIELDS = {opt["field"] for opt in directOptions} | {"title"}
 
 # ==================================================
 # methods
@@ -200,83 +211,112 @@ def filterRelatedTitles(projects, current_project_id):
     
     return filtered
 
-async def buildQueryAndExecute(field, project):
+def _likeParam(term):
+    """Wraps a term for a LIKE ... ESCAPE '\\' match, escaping wildcards."""
+    escaped = term.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+    return f"%{escaped}%"
+
+def _like(field, negate=False):
+    if negate:
+        return f"COALESCE({field}, '') NOT LIKE ? ESCAPE '\\'"
+    return f"{field} LIKE ? ESCAPE '\\'"
+
+def _splitElements(value_str):
+    """Splits a multi-value field on commas and newlines, dropping noise."""
+    elements = [elem.strip() for elem in re.split(r',\s*|\n+', value_str)]
+    seen = set()
+    significant = []
+    for elem in elements:
+        key = elem.lower()
+        if elem and len(elem) > 2 and key not in wordsToIgnore and key not in seen:
+            seen.add(key)
+            significant.append(elem)
+    return significant
+
+def _yearOf(value):
+    try:
+        return value.strftime('%Y')
+    except AttributeError:
+        match = re.match(r'(\d{4})', str(value))
+        return match.group(1) if match else None
+
+def _rankAndCap(rows, terms):
+    """Keeps the projects that share the most terms with the current project,
+    breaking ties randomly, and caps the block so payloads stay small."""
+    lowered = [t.lower() for t in terms]
+    random.shuffle(rows)
+    for row in rows:
+        haystack = str(row.get('_match') or '').lower()
+        row['_score'] = sum(1 for t in lowered if t in haystack)
+    rows.sort(key=lambda r: r['_score'], reverse=True)
+    return rows[:SUGGESTION_BLOCK_LIMIT]
+
+async def _runMatch(field, project, terms, extra_conditions=(), extra_params=()):
+    where = " OR ".join(_like(field) for _ in terms)
+    clauses = [f"({where})", *extra_conditions, "id != ?"]
+    sql = (
+        f"SELECT {_SELECT_COLUMNS}, {field} AS _match FROM projects "
+        f"WHERE {' AND '.join(clauses)}"
+    )
+    params = [_likeParam(t) for t in terms] + list(extra_params) + [project.id]
+    results = await asyncio.to_thread(executeQueriesSQL, [(sql, params)])
+    return sql, (results[0] if results else [])
+
+async def _buildQueryAndExecute(field, project):
+    """
+    Returns (query, rows, terms) for projects sharing `field` with `project`.
+    `query` is the SQL text (used only to build the description), `terms` are
+    the LIKE terms actually used, so disruptive queries can reuse them.
+    """
+    if field not in _ALLOWED_FIELDS:
+        return None, None, None
 
     value = getattr(project, field, None)
-
     if not value:
-        return None, None
+        return None, None, None
 
-    # Build exclusion clause to exclude current project
-    exclude_clause = f" AND id != {project.id}"
-
-    # Special handling for date field
     if field == "date":
-        try:
-            year = value.strftime('%Y-%m-%d').split('-')[0]
-            query = f"SELECT * FROM projects WHERE date LIKE '{year}-%'{exclude_clause}"
-            #print(f"[Query - date year] {query}")
-            results = await asyncio.to_thread(executeQueriesSQL, [query])
-            return query, (results[0] if results else None)
-        except:
-            return None, None
+        year = _yearOf(value)
+        if not year:
+            return None, None, None
+        sql = (
+            f"SELECT {_SELECT_COLUMNS}, date AS _match FROM projects "
+            f"WHERE date LIKE ? AND id != ?"
+        )
+        results = await asyncio.to_thread(executeQueriesSQL, [(sql, [f"{year}-%", project.id])])
+        return sql, (results[0] if results else []), [year]
 
-    value_str = str(value)
+    value_str = str(value).strip()
+    elements = _splitElements(value_str)
 
-    # Check if value contains ", "
-    if ", " in value_str:
-        # Split by ", " and create OR conditions
-        elements = [elem.strip() for elem in value_str.split(", ")]
-        # Filter out insignificant elements (too short or in ignore list)
-        significant_elements = [
-            elem for elem in elements 
-            if elem and len(elem) > 2 and elem.lower() not in wordsToIgnore
-        ]
-        if significant_elements:
-            conditions = [f"{field} LIKE '%{elem}%'" for elem in significant_elements]
-            where_clause = " OR ".join(conditions)
-            query = f"SELECT * FROM projects WHERE ({where_clause}){exclude_clause}"
-            #print(f"[Query - comma split] {query}")
-            results = await asyncio.to_thread(executeQueriesSQL, [query])
-            return query, (results[0] if results else None)
-        else:
-            # Fallback to original exact match if all elements filtered out
-            query_exact = f"SELECT * FROM projects WHERE {field} LIKE '%{value_str}%'{exclude_clause}"
-            results = await asyncio.to_thread(executeQueriesSQL, [query_exact])
-            return query_exact, (results[0] if results else None)
-    else:
-        # Try exact match first
-        query_exact = f"SELECT * FROM projects WHERE {field} LIKE '%{value_str}%'{exclude_clause}"
-        #print(f"[Query - exact match] {query_exact}")
+    if len(elements) > 1 or ("," in value_str or "\n" in value_str):
+        terms = elements or [value_str]
+        sql, rows = await _runMatch(field, project, terms)
+        return sql, rows, terms
 
-        # Execute query to check if it returns results
-        results = await asyncio.to_thread(executeQueriesSQL, [query_exact])
+    # single value: exact match first, then fall back to significant words
+    sql, rows = await _runMatch(field, project, [value_str])
+    if rows:
+        return sql, rows, [value_str]
 
-        if results and results[0]:  # Has results
-            #print(f"[Query - exact match SUCCESS] Found {len(results[0])} results")
-            return query_exact, results[0]
-        else:
-            #print(f"[Query - exact match FAILED] No results, trying word split...")
-            # Split by space and filter out insignificant words (short or in ignore list)
-            words = [word.strip() for word in value_str.split(" ")]
-            coreWords = [
-                word for word in words 
-                if word and len(word) > 2 and word.lower() not in wordsToIgnore
-            ]
+    words = [w.strip() for w in value_str.split(" ")]
+    coreWords = [w for w in words if w and len(w) > 2 and w.lower() not in wordsToIgnore]
+    if coreWords:
+        sql, rows = await _runMatch(field, project, coreWords)
+        return sql, rows, coreWords
+    return sql, rows, [value_str]
 
-            if coreWords:
-                conditions = [f"{field} LIKE '%{word}%'" for word in coreWords]
-                where_clause = " OR ".join(conditions)
-                query = f"SELECT * FROM projects WHERE ({where_clause}){exclude_clause}"
-                #print(f"[Query - word split] {query}")
-                results = await asyncio.to_thread(executeQueriesSQL, [query])
-                return query, (results[0] if results else None)
-            else:
-                # Fallback to exact match if no significant words (already executed above)
-                #print(f"[Query - fallback to exact] {query_exact}")
-                return query_exact, (results[0] if results else None)
+async def buildQueryAndExecute(field, project, cache=None):
+    """Memoized per request: direct and disruptive blocks often match on the
+    same field, so each field is queried at most once."""
+    if cache is None:
+        return await _buildQueryAndExecute(field, project)
+    if field not in cache:
+        cache[field] = asyncio.ensure_future(_buildQueryAndExecute(field, project))
+    query, rows, terms = await cache[field]
+    return query, (list(rows) if rows is not None else None), terms
 
-async def getDirect(project):
+async def getDirect(project, cache=None):
     # Pre-filter options to only include fields with data
     validOptions = [opt for opt in directOptions if hasFieldData(opt["field"], project)]
 
@@ -292,24 +332,25 @@ async def getDirect(project):
     candidates = validOptions[:candidateCount]
 
     # Execute all candidate queries concurrently using asyncio
-    tasks = [buildQueryAndExecute(opt["field"], project) for opt in candidates]
+    tasks = [buildQueryAndExecute(opt["field"], project, cache) for opt in candidates]
     results_list = await asyncio.gather(*tasks, return_exceptions=True)
 
     # Map successful results
     results_map = {}
     for opt, result in zip(candidates, results_list):
         if isinstance(result, Exception):
+            logger.warning("Suggestion query for %s failed: %s", opt["field"], result)
             continue
-        query, results = result
+        query, results, terms = result
         if query and results:
-            results_map[opt["field"]] = (query, results, opt)
+            results_map[opt["field"]] = (query, results, terms, opt)
 
     # Select nDirect results using weighted random from successful queries
     if not results_map:
         return []
 
     available = list(results_map.values())
-    weights = [opt["p"] for _, _, opt in available]
+    weights = [opt["p"] for _, _, _, opt in available]
 
     # Randomly select nDirect items WITHOUT replacement to avoid duplicates
     numToSelect = min(nDirect, len(available))
@@ -330,72 +371,69 @@ async def getDirect(project):
 
     # Build final suggestions with minimal project data
     selected = []
-    for query, results, opt in selected_items:
+    for query, results, terms, opt in selected_items:
         description = describeDirectSuggestion(query, opt["field"])
         selected.append({
             "description": description,
-            "projects": [serializeProjectMinimal(p) for p in results]
+            "projects": [serializeProjectMinimal(p) for p in _rankAndCap(results, terms)]
         })
 
     return selected
 
-async def executeDisruptiveQuery(option, project):
+async def executeDisruptiveQuery(option, project, cache=None):
 
-    # Pre-check if both fields have data
+    # Both fields must have data: without an exclude value a "disruptive"
+    # block would just duplicate the direct block for the match field.
     if not hasFieldData(option["matchField"], project):
         return None
-
-    # Build and execute match query for the matchField
-    match_query, match_results = await buildQueryAndExecute(option["matchField"], project)
-
-    if not match_query:
+    if not hasFieldData(option["excludeField"], project):
+        return None
+    if option["matchField"] not in _ALLOWED_FIELDS or option["excludeField"] not in _ALLOWED_FIELDS:
         return None
 
-    # Get the exclude field value
-    exclude_value = getattr(project, option["excludeField"], None)
+    match_query, match_results, terms = await buildQueryAndExecute(option["matchField"], project, cache)
+    if not match_query or not match_results:
+        return None
 
-    if exclude_value:
-        # Special handling for date field in exclude
-        if option["excludeField"] == "date":
-            try:
-                year = exclude_value.strftime('%Y-%m-%d').split('-')[0]
-                exclude_condition = f" AND date NOT LIKE '{year}-%'"
-            except:
-                exclude_condition = ""
-        else:
-            exclude_value_str = str(exclude_value)
+    exclude_field = option["excludeField"]
+    exclude_value = getattr(project, exclude_field, None)
 
-            # Handle comma-separated values
-            if ", " in exclude_value_str:
-                elements = [elem.strip() for elem in exclude_value_str.split(", ")]
-                not_conditions = [f"{option['excludeField']} NOT LIKE '%{elem}%'" for elem in elements if elem]
-                exclude_condition = " AND " + " AND ".join(not_conditions)
-            else:
-                # Single value
-                exclude_condition = f" AND {option['excludeField']} NOT LIKE '%{exclude_value_str}%'"
-
-        # Combine match query with exclude condition
-        final_query = match_query.replace(" AND id !=", exclude_condition + " AND id !=")
-
-        # Execute the disruptive query
-        results = await asyncio.to_thread(executeQueriesSQL, [final_query])
-
-        if results and results[0]:
-            # Generate dynamic description
-            description = describeDisruptiveSuggestion(option["matchField"], option["excludeField"])
-            return (option, description, results[0])
+    if exclude_field == "date":
+        year = _yearOf(exclude_value)
+        if not year:
+            return None
+        exclude_conditions = [_like("date", negate=True)]
+        exclude_params = [f"{year}-%"]
     else:
-        # No exclude value, use match results (already executed)
-        if match_results:
-            # Use direct description as fallback
-            description = describeDirectSuggestion(match_query, option["matchField"])
-            return (option, description, match_results)
+        exclude_terms = _splitElements(str(exclude_value)) or [str(exclude_value).strip()]
+        exclude_conditions = [_like(exclude_field, negate=True) for _ in exclude_terms]
+        exclude_params = [_likeParam(t) for t in exclude_terms]
+
+    if option["matchField"] == "date":
+        sql = (
+            f"SELECT {_SELECT_COLUMNS}, date AS _match FROM projects "
+            f"WHERE date LIKE ? AND {' AND '.join(exclude_conditions)} AND id != ?"
+        )
+        rows = (await asyncio.to_thread(
+            executeQueriesSQL, [(sql, [f"{terms[0]}-%", *exclude_params, project.id])],
+        ))[0]
+    else:
+        _, rows = await _runMatch(
+            option["matchField"], project, terms, exclude_conditions, exclude_params,
+        )
+
+    if rows:
+        description = describeDisruptiveSuggestion(option["matchField"], option["excludeField"])
+        return (option, description, _rankAndCap(rows, terms))
 
     return None
 
-async def getDisruptive(project):
+async def getDisruptive(project, cache=None):
     # Pre-filter options to only include those with valid match fields
-    validOptions = [opt for opt in disruptiveOptions if hasFieldData(opt["matchField"], project)]
+    validOptions = [
+        opt for opt in disruptiveOptions
+        if hasFieldData(opt["matchField"], project) and hasFieldData(opt["excludeField"], project)
+    ]
 
     if not validOptions:
         return []
@@ -408,8 +446,14 @@ async def getDisruptive(project):
     candidates = validOptions[:candidateCount]
 
     # Execute all candidate queries concurrently using asyncio
-    tasks = [executeDisruptiveQuery(opt, project) for opt in candidates]
+    tasks = [executeDisruptiveQuery(opt, project, cache) for opt in candidates]
     results_list_raw = await asyncio.gather(*tasks, return_exceptions=True)
+
+    for opt, r in zip(candidates, results_list_raw):
+        if isinstance(r, Exception):
+            logger.warning(
+                "Disruptive suggestion %s/%s failed: %s", opt["matchField"], opt["excludeField"], r,
+            )
 
     # Filter out None and exceptions
     results_list = [r for r in results_list_raw if r and not isinstance(r, Exception)]
@@ -487,7 +531,7 @@ async def getSimilarTitles(project):
     conditions = []
     for word in words:
         # Always add the original word
-        conditions.append(f"title LIKE '%{word}%'")
+        conditions.append(word)
         
         # Add plural/singular variant if word is likely a noun
         word_lower = word.lower()
@@ -495,17 +539,18 @@ async def getSimilarTitles(project):
             # If ends in 's', also search for singular (remove 's')
             if word_lower.endswith('s') and len(word_lower) > 4:
                 singular = word[:-1]  # Keep original case
-                conditions.append(f"title LIKE '%{singular}%'")
+                conditions.append(singular)
             # If doesn't end in 's', also search for plural (add 's')
             elif not word_lower.endswith('s'):
                 plural = word + 's'
-                conditions.append(f"title LIKE '%{plural}%'")
+                conditions.append(plural)
     
-    where_clause = " OR ".join(conditions)
-    query = f"SELECT * FROM projects WHERE ({where_clause}) AND id != {project.id}"
-    
-    results = await asyncio.to_thread(executeQueriesSQL, [query])
-    
+    where_clause = " OR ".join(_like("title") for _ in conditions)
+    query = f"SELECT {_SELECT_COLUMNS} FROM projects WHERE ({where_clause}) AND id != ?"
+    params = [_likeParam(term) for term in conditions] + [project.id]
+
+    results = await asyncio.to_thread(executeQueriesSQL, [(query, params)])
+
     if not results or not results[0]:
         return None
     
@@ -521,7 +566,7 @@ async def getSimilarTitles(project):
     
     return {
         "description": describeSimilarTitles(),
-        "projects": [serializeProjectMinimal(p) for p in similar_projects]
+        "projects": [serializeProjectMinimal(p) for p in similar_projects[:SUGGESTION_BLOCK_LIMIT]]
     }
 
 # ==================================================
@@ -536,9 +581,10 @@ def getSuggestions(project):
 async def _getSuggestionsAsync(project):
 
     # Get 3 direct, 2 disruptive, and similar titles suggestions concurrently
+    cache = {}
     direct, disruptive, similar_titles = await asyncio.gather(
-        getDirect(project),
-        getDisruptive(project),
+        getDirect(project, cache),
+        getDisruptive(project, cache),
         getSimilarTitles(project)
     )
 

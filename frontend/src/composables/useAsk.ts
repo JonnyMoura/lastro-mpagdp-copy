@@ -5,11 +5,11 @@ import Cookies from "js-cookie";
 import { useChat } from "./useChat";
 import { usePublicIP } from "./usePublicIP";
 import { sendQuery } from "../requests/requests";
-import { PERGUNTA, PLACEHOLDER_SEARCH } from "../data/pergunta";
 
 export function useAsk() {
   const navigate = useNavigate();
-  const { messages, addMessage, isLoading, setIsLoading } = useChat();
+  const { messages, addMessage, isLoading, setIsLoading, beginAnswer } =
+    useChat();
   const [cookieAccepted, setCookieAccepted] = useState(false);
   const ip = usePublicIP(cookieAccepted);
 
@@ -22,13 +22,10 @@ export function useAsk() {
     if (!text || !ip || isLoading) return;
 
     navigate("/explorar");
-
-    if (PLACEHOLDER_SEARCH) {
-      addMessage({ prompt: text, answer: PERGUNTA });
-      return;
-    }
-
     setIsLoading(true);
+
+    // The model answer runs in the background alongside the search.
+    const answer = beginAnswer(text, projectId);
 
     try {
       const response = await sendQuery({
@@ -46,10 +43,11 @@ export function useAsk() {
         descriptions: response.descriptions,
         results: response.results,
         contextProject: response.contextProject,
+        ...(await answer),
       });
     } catch (err) {
       console.error(err);
-      addMessage({ prompt: text });
+      addMessage({ prompt: text, ...(await answer) });
     } finally {
       setIsLoading(false);
     }

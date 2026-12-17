@@ -31,6 +31,6 @@ createRoot(document.getElementById("root")!).render(
 
       <PromptBar />
     </ChatProvider>
-  </BrowserRouter>
+  </BrowserRouter>,
   //</StrictMode>
 );

@@ -18,6 +18,16 @@ const searchLoadingMessages = [
   ["A", "finalizar..."],
 ];
 
+const answerLoadingMessages = [
+  ["A", "consultar", "o", "arquivo..."],
+  ["A", "escrever", "a", "resposta..."],
+  ["Já", "não", "falta", "muito..."],
+  ["Só", "mais", "um", "pouco..."],
+];
+
+const SERVER_ERROR =
+  "Não foi possível comunicar com o servidor. Tente novamente mais tarde.";
+
 const startDescriptions = [
   "Um ponto de partida",
   "Apenas o começo",
@@ -115,7 +125,7 @@ const Facts = ({
 );
 
 const Explore: React.FC = () => {
-  const { messages, isLoading, addMessage } = useChat();
+  const { messages, isLoading, addMessage, answers } = useChat();
   const [openKey, setOpenKey] = useState<number | null>(() =>
     messages.length
       ? messageKey(messages[messages.length - 1], messages.length - 1)
@@ -207,9 +217,15 @@ const Explore: React.FC = () => {
         const isOpen = openKey === key;
         const label = messageLabel(message, idx);
         const hasResults = !!message.results && message.results.length > 0;
-        const facts = message.answer
-          ? answerFacts(message.answer)
-          : hasResults
+        const job = message.answerId ? answers[message.answerId] : undefined;
+        const answer = job?.status === "done" ? job.result : undefined;
+        const isWriting = job?.status === "queued" || job?.status === "running";
+        const error =
+          message.answerError ||
+          (job?.status === "error" ? job.error || SERVER_ERROR : undefined);
+        const facts = answer
+          ? answerFacts(answer)
+          : !message.answerId && hasResults
             ? searchFacts(message)
             : [];
 
@@ -242,14 +258,21 @@ const Explore: React.FC = () => {
             </div>
             <Collapse open={isOpen}>
               <div className="pt-9 pb-10">
-                {message.answer ? (
-                  <AnswerView answer={message.answer} />
-                ) : hasResults ? (
+                {answer ? (
+                  <AnswerView answer={answer} />
+                ) : isWriting ? (
+                  <LoadingState
+                    messages={
+                      job?.status === "queued" && (job.position ?? 0) > 1
+                        ? [["Na", "fila,", "posição", `${job.position}...`]]
+                        : answerLoadingMessages
+                    }
+                  />
+                ) : !message.answerId && !error && hasResults ? (
                   <SearchResults message={message} />
                 ) : (
                   <p className="font-regular text-sm text-color-2">
-                    Não foi possível comunicar com o servidor. Tente novamente
-                    mais tarde.
+                    {error || SERVER_ERROR}
                   </p>
                 )}
               </div>

@@ -47,7 +47,8 @@ interface ChatMessage {
   descriptions?: string[];
   results?: Projects[];
   contextProject?: ContextProject;
-  answer?: Answer;
+  answerId?: string; // background model answer started with this prompt
+  answerError?: string;
 }
 
 interface QueryResponse {
@@ -64,11 +65,41 @@ interface AnswerVideo {
   category: string;
   info: string;
   label?: string;
+  categories?: string[];
+  places?: string[];
+  link?: string;
+  embedUrl?: string;
+  citedAs?: string;
+}
+
+interface AnswerLink {
+  start: number;
+  end: number;
+  videoId: string;
+}
+
+interface AnswerParagraph {
+  text: string;
+  links: AnswerLink[];
 }
 
 interface Answer {
   question: string;
-  paragraphs: string[];
+  paragraphs: AnswerParagraph[];
   videos: AnswerVideo[];
   followUps: string[];
+  answerText?: string;
+}
+
+type AnswerStatus = "queued" | "running" | "done" | "error";
+
+interface AnswerJob {
+  id: string;
+  question: string;
+  status: AnswerStatus;
+  position?: number;
+  elapsedSeconds?: number;
+  historyTurns?: number;
+  result?: Answer;
+  error?: string;
 }

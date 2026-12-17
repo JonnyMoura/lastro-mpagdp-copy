@@ -5,7 +5,6 @@ import Cookies from "js-cookie";
 import { useChat } from "../composables/useChat";
 import { usePublicIP } from "../composables/usePublicIP";
 import { sendQuery } from "../requests/requests";
-import { PERGUNTA, PLACEHOLDER_SEARCH } from "../data/pergunta";
 import { BiSearch } from "react-icons/bi";
 import { AiOutlinePlus } from "react-icons/ai";
 import ClearHistoryPopup from "./ClearHistoryPopup";
@@ -70,8 +69,14 @@ const PromptBar = () => {
   const [isFading, setIsFading] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
-  const { messages, addMessage, clearMessages, isLoading, setIsLoading } =
-    useChat();
+  const {
+    messages,
+    addMessage,
+    clearMessages,
+    isLoading,
+    setIsLoading,
+    beginAnswer,
+  } = useChat();
   const ip = usePublicIP(cookieAccepted);
 
   const isProjectPage = /^\/projetos\/\d+$/.test(location.pathname);
@@ -131,13 +136,10 @@ const PromptBar = () => {
 
     if (location.pathname !== "/explorar") navigate("/explorar");
 
-    if (PLACEHOLDER_SEARCH) {
-      addMessage({ prompt, answer: PERGUNTA });
-      setInput("");
-      return;
-    }
-
     setIsLoading(true);
+
+    // The model answer runs in the background alongside the search.
+    const answer = beginAnswer(prompt, currentProjectId);
 
     try {
       const response = await sendQuery({
@@ -156,11 +158,12 @@ const PromptBar = () => {
         descriptions: response.descriptions,
         results: response.results,
         contextProject: response.contextProject,
+        ...(await answer),
       });
       setInput("");
     } catch (err) {
       console.error(err);
-      addMessage({ prompt });
+      addMessage({ prompt, ...(await answer) });
       setInput("");
     } finally {
       setIsLoading(false);
