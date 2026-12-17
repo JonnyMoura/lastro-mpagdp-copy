@@ -98,27 +98,18 @@ cp .env.example .env
 nano .env
 ```
 
-Fill in or check at least these values. `.env.example` explains every key.
+The template already holds the production settings. Fill in the four secrets and add your frontend addresses:
 
 ```ini
 VIMEO_TOKEN=...
 GOOGLE_SHEETS_URL=...
-DATABASE_PATH=/var/lib/lastro/lastro.db
-ALLOWED_ORIGINS=https://lastro.net        # the frontend's address(es), comma separated
-TRUST_PROXY_HOPS=1
-ADMIN_TOKEN=<long random string>          # e.g. output of: openssl rand -hex 32
-RUN_SCHEDULER=1
-
-LLM_PROVIDER=anthropic
 ANTHROPIC_API_KEY=sk-ant-...
-ANTHROPIC_MODEL=claude-sonnet-5-5
-ANTHROPIC_SEARCH_MODEL=claude-haiku-5-5
-ANSWER_WORKERS=4
+ADMIN_TOKEN=<long random string>          # output of: openssl rand -hex 32
 
-OLLAMA_EMBED_URL=http://localhost:11434/api/embed
+ALLOWED_ORIGINS=https://lastro.net,https://www.lastro.net,https://YOUR-PROJECT.vercel.app
 ```
 
-Do not set `MAX_CONCURRENT_GENERATIONS`. It already matches `ANSWER_WORKERS`, and a lower value makes the answer workers wait for each other.
+Leave `DATABASE_PATH`, `TRUST_PROXY_HOPS`, `ENABLE_EXPLORE_PAGE`, `LLM_PROVIDER`, `ANTHROPIC_SEARCH_MODEL` and `OLLAMA_EMBED_URL` as the template sets them. The optional block at the end lists the defaults the code uses for everything else. Do not set `MAX_CONCURRENT_GENERATIONS`: it already matches `ANSWER_WORKERS`, and a lower value makes the answer workers wait for each other.
 
 Protect the file, since it holds the API key:
 
