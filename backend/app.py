@@ -18,7 +18,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from dataGen.queries import handleQuery
 from dataGen.suggestions import getSuggestions
 
-from database.setup import initDatabase, cleanInteractions
+from database.setup import db, initDatabase, cleanInteractions
 from database.fetchData import fetchCSV
 from database.models import Project, Interaction
 
@@ -369,7 +369,9 @@ def home():
 @app.route('/project-count', methods=['GET'])
 def get_project_count():
     count = Project.query.count()
-    return jsonify({"project_count": count})
+    authors = db.session.query(func.count(func.distinct(Project.author))).filter(Project.author != '').scalar()
+    municipalities = db.session.query(func.count(func.distinct(Project.municipality))).filter(Project.municipality != '').scalar()
+    return jsonify({"project_count": count, "author_count": authors, "municipality_count": municipalities})
 
 # ==================================================
 # main

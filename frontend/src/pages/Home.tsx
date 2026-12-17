@@ -15,13 +15,17 @@ const Home: React.FC = () => {
   const [archive, setArchive] = useState<Projects>([]);
   const [visible, setVisible] = useState(PER_PAGE);
   const [isLoading, setIsLoading] = useState(true);
-  const [projectCount, setProjectCount] = useState<number>();
+  const [counts, setCounts] = useState<{
+    project_count: number;
+    author_count?: number;
+    municipality_count?: number;
+  }>();
 
   useContentReady(!isLoading);
 
   useEffect(() => {
     getProjectCount()
-      .then((res) => setProjectCount(res.project_count))
+      .then((res) => setCounts(res))
       .catch((err) => console.error(err));
   }, []);
 
@@ -45,9 +49,9 @@ const Home: React.FC = () => {
         label="Lastro"
         title="O motor de busca inteligente da Música Portuguesa a Gostar Dela Própria."
         facts={[
-          ["Vídeos no arquivo", projectCount ? String(projectCount) : "—"],
-          ["Vozes", "4617"],
-          ["Concelhos", "368"],
+          ["Vídeos no arquivo", counts ? String(counts.project_count) : "—"],
+          ["Vozes", String(counts?.author_count ?? 4617)],
+          ["Concelhos", String(counts?.municipality_count ?? 368)],
         ]}
       />
 
