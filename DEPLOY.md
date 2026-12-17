@@ -23,7 +23,7 @@ This version replaces the old guide, which was written for the self-hosted Qwen 
 ## 1. Before deploying (on the development machine)
 
 1. Merge the working branch into the branch the server will pull from.
-2. **Do not run `pip freeze > requirements.txt`.** The file is maintained by hand, and freezing a Windows venv adds Windows-only packages that fail to install on Linux. Every package in it is pinned to the version that was tested; if you upgrade one, test locally first and then update its pin.
+2. `requirements.txt` lists only the packages the backend uses directly, each pinned to the tested version. If you add or upgrade one, test locally first and then update its line. `pip freeze > requirements.txt` also works (the current Windows venv freezes to 61 packages that all install on Linux), but it copies everything that happens to be in the venv, so check the result before committing it.
 
 The repository already contains the database (`backend/database/lastro.db`) and the semantic-search vectors (`backend/database/embeddings/`), so nothing has to be copied by hand.
 
