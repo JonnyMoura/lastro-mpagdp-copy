@@ -1,65 +1,103 @@
 import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
-import { getRandomProjects } from "../requests/requests";
+
+import PageHeader, { PAGE_SHELL } from "../components/PageHeader";
+import VideoCover from "../components/VideoCover";
 import { useContentReady } from "../composables/usePageTransition";
+import { getProjectCount, getRandomProjects } from "../requests/requests";
 
-import ProjectHome from "../components/ProjectHome";
-import ProjectBlockHome from "../components/ProjectBlockHome";
-import LoadingState from "../components/LoadingState";
+const PER_PAGE = 8;
 
-const Home = () => {
-  const { id } = useParams<{ id: string }>();
-  const [project, setProject] = useState<Project>();
-  const [randomProjects, setRandomProjects] = useState<Projects | null>(null);
+const placeAndYear = (project: Project) =>
+  [project.municipality, project.date?.slice(0, 4)].filter(Boolean).join(" · ");
+
+const Home: React.FC = () => {
+  const [featured, setFeatured] = useState<Project>();
+  const [archive, setArchive] = useState<Projects>([]);
+  const [visible, setVisible] = useState(PER_PAGE);
   const [isLoading, setIsLoading] = useState(true);
-  const [isLoadingHero, setIsLoadingHero] = useState(true);
+  const [projectCount, setProjectCount] = useState<number>();
 
-  useContentReady(!!project && !isLoadingHero && !isLoading);
+  useContentReady(!isLoading);
 
   useEffect(() => {
-    setIsLoadingHero(true);
-    getRandomProjects(1).then((res) => {
-      setProject((res as Project[])[0]);
-      setIsLoadingHero(false);
-    });
+    getProjectCount()
+      .then((res) => setProjectCount(res.project_count))
+      .catch((err) => console.error(err));
   }, []);
 
   useEffect(() => {
-    const loadRandomProjects = async () => {
-      setIsLoading(true);
-      try {
-        const projects = await getRandomProjects(96);
-        setRandomProjects(projects as Projects);
-      } catch (error) {
-        console.error("Error fetching random projects:", error);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
-    loadRandomProjects();
+    Promise.all([getRandomProjects(1), getRandomProjects(96)])
+      .then(([one, many]) => {
+        setFeatured((one as Projects)[0]);
+        setArchive(many as Projects);
+      })
+      .catch((err) => console.error(err))
+      .finally(() => setIsLoading(false));
   }, []);
 
-  if (!project) return <div />;
+  if (isLoading) return <div />;
+
+  const remaining = archive.length - visible;
 
   return (
-    <div className="grid-setup !pt-[var(--menu-height)]">
-      <ProjectHome currentProjectId={id} />
+    <div className={PAGE_SHELL}>
+      <PageHeader
+        label="Lastro"
+        title="O motor de busca inteligente da Música Portuguesa a Gostar Dela Própria."
+        facts={[
+          ["Vídeos no arquivo", projectCount ? String(projectCount) : "—"],
+          ["Vozes", "4617"],
+          ["Concelhos", "368"],
+        ]}
+      />
 
-      <div
-        className="relative mt-8 scroll-smooth scroll-mt-[var(--menu-height)]"
-        id="projects"
-      >
-        {isLoading && <LoadingState messages={[["Carregando..."]]} />}
-
-        {randomProjects && (
-          <ProjectBlockHome
-            title="Explore o arquivo"
-            projects={randomProjects}
-            topOffset={0}
+      {featured && (
+        <div className="pb-14">
+          <VideoCover
+            id={String(featured.id)}
+            title={featured.title}
+            author={featured.author}
+            info={placeAndYear(featured)}
+            category={featured.category}
+            size="large"
           />
-        )}
-      </div>
+        </div>
+      )}
+
+      {archive.length > 0 && (
+        <section className="border-t border-color-2/25 pt-10 pb-6 flex flex-col gap-5">
+          <span className="font-mono-regular text-xs uppercase tracking-[0.1em] text-color-2">
+            Explore o arquivo
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {archive.slice(0, visible).map((project, idx) => (
+              <VideoCover
+                key={`${project.id}-${idx}`}
+                id={String(project.id)}
+                title={project.title}
+                author={project.author}
+                info={placeAndYear(project)}
+                category={project.category}
+                size="medium"
+              />
+            ))}
+          </div>
+          {remaining > 0 && (
+            <button
+              type="button"
+              onClick={() => setVisible((v) => v + PER_PAGE)}
+              className="group self-start flex items-center gap-3 pt-2 font-mono-regular text-xs uppercase tracking-[0.08em] text-color-1 cursor-pointer"
+            >
+              <span className="group-hover:underline underline-offset-4">
+                Ver mais projetos
+              </span>
+              <span className="transition-transform duration-150 group-hover:translate-x-1">
+                →
+              </span>
+            </button>
+          )}
+        </section>
+      )}
     </div>
   );
 };

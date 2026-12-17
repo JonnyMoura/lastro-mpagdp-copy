@@ -9,7 +9,6 @@ import { useContentReady } from "../composables/usePageTransition";
 import { useAsk } from "../composables/useAsk";
 import { useVimeoMeta } from "../composables/useVimeoMeta";
 import { categoryColor } from "../data/categories";
-import { STATIC_PROJECTS, STATIC_SUGGESTIONS } from "../data/staticProjects";
 
 const suggestionsLoadingMessages = [
   ["A", "gerar", "sugestões..."],
@@ -120,15 +119,6 @@ const Project: React.FC = () => {
     setIsLoadingSuggestions(true);
     setProject(undefined);
     setSuggestions([]);
-
-    const local = STATIC_PROJECTS[id];
-    if (local) {
-      setProject(local);
-      setIsLoadingProject(false);
-      setSuggestions(STATIC_SUGGESTIONS[id] ?? []);
-      setIsLoadingSuggestions(false);
-      return;
-    }
 
     getProject(id).then((res) => {
       setProject(res as Project);
