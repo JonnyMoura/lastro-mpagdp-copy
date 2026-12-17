@@ -5,6 +5,7 @@ import Cookies from "js-cookie";
 import { useChat } from "../composables/useChat";
 import { usePublicIP } from "../composables/usePublicIP";
 import { sendQuery } from "../requests/requests";
+import { PERGUNTA, PLACEHOLDER_SEARCH } from "../data/pergunta";
 import { BiSearch } from "react-icons/bi";
 import { AiOutlinePlus } from "react-icons/ai";
 import ClearHistoryPopup from "./ClearHistoryPopup";
@@ -129,6 +130,12 @@ const PromptBar = () => {
     const currentProjectId = projectMatch ? projectMatch[1] : undefined;
 
     if (location.pathname !== "/explorar") navigate("/explorar");
+
+    if (PLACEHOLDER_SEARCH) {
+      addMessage({ prompt, answer: PERGUNTA });
+      setInput("");
+      return;
+    }
 
     setIsLoading(true);
 

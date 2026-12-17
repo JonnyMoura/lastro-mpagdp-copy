@@ -24,8 +24,14 @@ export const STATIC_PROJECTS: Record<string, Project> = {
   },
 };
 
-const mini = (id: string, title: string, author: string, category: string) =>
-  ({ id, title, author, category }) as Project;
+const mini = (
+  id: string,
+  title: string,
+  author: string,
+  category: string,
+  municipality = "",
+  year = "",
+) => ({ id, title, author, category, municipality, date: year }) as Project;
 
 export const STATIC_SUGGESTIONS: Record<string, Suggestions> = {
   "191653221": [
@@ -87,5 +93,75 @@ export const STATIC_SUGGESTIONS: Record<string, Suggestions> = {
         ),
       ],
     },
+  ],
+};
+
+export const STATIC_HOME: { featured: Project; archive: Projects } = {
+  featured: STATIC_PROJECTS["191653221"],
+  archive: [
+    mini(
+      "1187716031",
+      '"Coro da Primavera"',
+      "Primavera de Coros",
+      "Música narrativa",
+      "Lisboa",
+      "2026",
+    ),
+    mini(
+      "1122468634",
+      '"Balada de Pedra e Sal" de Hugo Paiva de Carvalho',
+      "Hugo Paiva de Carvalho e Miguel Luís",
+      "Música instrumental",
+      "Coimbra",
+      "2025",
+    ),
+    mini(
+      "1059422724",
+      '"Mondadeiras cantando"',
+      "Grupo Cantadores Nossa Senhora das Neves",
+      "Música secular/festiva/comunidade",
+      "Beja",
+      "2025",
+    ),
+    mini(
+      "1058557815",
+      "Sobre a música Carro Funerário",
+      "Alfredo Martins",
+      "Poesia",
+      "Sertã",
+      "2025",
+    ),
+    mini(
+      "1033948621",
+      '"Dança Mandada"',
+      "Rancho Folclórico de Penamacor",
+      "Dança",
+      "Penamacor",
+      "2024",
+    ),
+    mini(
+      "1120802522",
+      '"Histórias de Vindima"',
+      "Belarmino",
+      "História de vida",
+      "Mesão Frio",
+      "2025",
+    ),
+    mini(
+      "1058165922",
+      '"Um velhinho caminhava"',
+      "Isabel Canaveiras",
+      "Música sacro-profana",
+      "Penamacor",
+      "2025",
+    ),
+    mini(
+      "1080854948",
+      '"Viva o nosso Patrão de hoje"',
+      "Cantadeiras do Grupo de Folclore da Universidade do Minho",
+      "Música de trabalho",
+      "Braga",
+      "2025",
+    ),
   ],
 };

@@ -47,6 +47,7 @@ interface ChatMessage {
   descriptions?: string[];
   results?: Projects[];
   contextProject?: ContextProject;
+  answer?: Answer;
 }
 
 interface QueryResponse {

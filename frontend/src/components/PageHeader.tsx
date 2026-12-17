@@ -4,10 +4,11 @@ export const PAGE_SHELL =
   "max-w-[1440px] mx-auto px-[var(--grid-x-padding-mobile)] md:px-[var(--grid-x-padding-desktop)] pt-[calc(var(--menu-height)+2.5rem)] md:pt-[calc(var(--menu-height)+4rem)] pb-[calc(var(--menu-height)+2.5rem)]";
 
 interface PageHeaderProps {
-  label: ReactNode;
+  label?: ReactNode;
   title: ReactNode;
   subtitle?: ReactNode;
   facts?: [string, ReactNode][];
+  aside?: ReactNode;
 }
 
 const PageHeader: React.FC<PageHeaderProps> = ({
@@ -15,13 +16,16 @@ const PageHeader: React.FC<PageHeaderProps> = ({
   title,
   subtitle,
   facts,
+  aside,
 }) => {
   return (
     <header className="flex flex-col lg:flex-row lg:items-start gap-8 lg:gap-12 pb-9">
       <div className="flex-1 min-w-0 flex flex-col gap-4">
-        <div className="font-mono-regular text-xs uppercase tracking-[0.1em] text-color-2">
-          {label}
-        </div>
+        {label && (
+          <div className="font-mono-regular text-xs uppercase tracking-[0.1em] text-color-2">
+            {label}
+          </div>
+        )}
         <h1 className="font-bold text-[2.5rem] md:text-6xl xl:text-[76px] leading-[0.94] tracking-[-0.045em] text-color-1 break-words">
           {title}
         </h1>
@@ -45,6 +49,12 @@ const PageHeader: React.FC<PageHeaderProps> = ({
             </div>
           ))}
         </dl>
+      )}
+
+      {aside && (
+        <div className="lg:w-[260px] lg:shrink-0 lg:pl-6 lg:border-l border-color-2/25">
+          {aside}
+        </div>
       )}
     </header>
   );

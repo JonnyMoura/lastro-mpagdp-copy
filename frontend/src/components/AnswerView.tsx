@@ -1,18 +1,19 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import PageHeader, { PAGE_SHELL } from "../components/PageHeader";
-import VideoCover from "../components/VideoCover";
-import { useContentReady } from "../composables/usePageTransition";
+import VideoCover from "./VideoCover";
 import { useAsk } from "../composables/useAsk";
 import { categoryColor } from "../data/categories";
-import { PERGUNTA } from "../data/pergunta";
+import {
+  answerCategories,
+  answerPeople,
+  padCount,
+  unique,
+} from "../data/questionFacts";
 
 type Mark =
   | { start: number; end: number; type: "search"; text: string }
   | { start: number; end: number; type: "video"; video: AnswerVideo };
-
-const unique = (list: string[]) => [...new Set(list)];
 
 const removeLinks = (text: string) =>
   text.replace(/"([^"]+)" \(https:\/\/vimeo\.com\/\d+\)/g, '"$1"');
@@ -21,8 +22,6 @@ const splitFirstSentence = (text: string): [string, string] => {
   const match = text.match(/^([\s\S]+?[.!?]["”]?)\s+(?=[A-ZÀ-Ú"«])/);
   return match ? [match[1], text.slice(match[0].length)] : [text, ""];
 };
-
-const padCount = (n: number) => String(n).padStart(2, "0");
 
 const videoTitle = (video: AnswerVideo) =>
   video.label ? `${video.title} · ${video.label}` : video.title;
@@ -60,24 +59,22 @@ function findMarks(
   return marks.filter((mark, i) => i === 0 || mark.start >= marks[i - 1].end);
 }
 
-const Answer: React.FC = () => {
-  useContentReady(true);
-  const { ask, canAsk } = useAsk();
-  const { question, paragraphs, videos, followUps } = PERGUNTA;
+interface AnswerViewProps {
+  answer: Answer;
+}
 
-  const people = unique(videos.map((v) => v.author));
+const AnswerView: React.FC<AnswerViewProps> = ({ answer }) => {
+  const { ask, canAsk } = useAsk();
+  const { paragraphs, videos, followUps } = answer;
+
+  const people = answerPeople(videos);
   const places = unique(
     videos
       .flatMap((v) => [v.label, ...v.info.split(" · ")[0].split(", ")])
       .filter((p): p is string => !!p),
   );
 
-  const categories = Object.entries(
-    videos.reduce<Record<string, number>>((acc, v) => {
-      acc[v.category] = (acc[v.category] || 0) + 1;
-      return acc;
-    }, {}),
-  ).sort((a, b) => b[1] - a[1]);
+  const categories = answerCategories(videos);
 
   const renderText = (text: string): ReactNode[] => {
     const nodes: ReactNode[] = [];
@@ -121,17 +118,7 @@ const Answer: React.FC = () => {
   };
 
   return (
-    <div className={PAGE_SHELL}>
-      <PageHeader
-        label="Pergunta"
-        title={question}
-        facts={[
-          ["Vídeos citados", padCount(videos.length)],
-          ["Vozes", padCount(people.length)],
-          ["Categorias do arquivo", padCount(categories.length)],
-        ]}
-      />
-
+    <>
       <section className="flex flex-col gap-2.5 pb-10">
         <div className="flex h-2.5 w-full">
           {categories.map(([name, count]) => (
@@ -281,8 +268,8 @@ const Answer: React.FC = () => {
           ))}
         </ul>
       </section>
-    </div>
+    </>
   );
 };
 
-export default Answer;
+export default AnswerView;

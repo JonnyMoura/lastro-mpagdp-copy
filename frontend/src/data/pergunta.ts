@@ -1,3 +1,5 @@
+export const PLACEHOLDER_SEARCH = true;
+
 export const PERGUNTA: Answer = {
   question:
     "Que artistas descrevem rituais ou bencaos praticadas pelos mais velhos?",

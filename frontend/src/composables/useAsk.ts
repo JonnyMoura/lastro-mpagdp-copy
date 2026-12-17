@@ -5,6 +5,7 @@ import Cookies from "js-cookie";
 import { useChat } from "./useChat";
 import { usePublicIP } from "./usePublicIP";
 import { sendQuery } from "../requests/requests";
+import { PERGUNTA, PLACEHOLDER_SEARCH } from "../data/pergunta";
 
 export function useAsk() {
   const navigate = useNavigate();
@@ -21,6 +22,12 @@ export function useAsk() {
     if (!text || !ip || isLoading) return;
 
     navigate("/explorar");
+
+    if (PLACEHOLDER_SEARCH) {
+      addMessage({ prompt: text, answer: PERGUNTA });
+      return;
+    }
+
     setIsLoading(true);
 
     try {
