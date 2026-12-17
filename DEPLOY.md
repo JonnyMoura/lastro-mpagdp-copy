@@ -23,7 +23,7 @@ This version replaces the old guide, which was written for the self-hosted Qwen 
 ## 1. Before deploying (on the development machine)
 
 1. Merge the working branch into the branch the server will pull from.
-2. **Do not run `pip freeze > requirements.txt`.** The file is maintained by hand, and freezing a Windows venv adds Windows-only packages that fail to install on Linux. Every package in it is pinned to the version that was tested; if you upgrade one, test locally first and then update its pin.
+2. `requirements.txt` lists only the packages the backend uses directly, each pinned to the tested version. If you add or upgrade one, test locally first and then update its line. `pip freeze > requirements.txt` also works (the current Windows venv freezes to 61 packages that all install on Linux), but it copies everything that happens to be in the venv, so check the result before committing it.
 
 The repository already contains the database (`backend/database/lastro.db`) and the semantic-search vectors (`backend/database/embeddings/`), so nothing has to be copied by hand.
 
@@ -91,34 +91,36 @@ sudo cp database/lastro.db /var/lib/lastro/lastro.db
 sudo chown -R admin:admin /var/lib/lastro
 ```
 
-Create the configuration from the template:
+Create the configuration file:
 
 ```bash
-cp .env.example .env
 nano .env
 ```
 
-Fill in or check at least these values. `.env.example` explains every key.
+Paste this, fill in the four secrets and the frontend addresses, then save (Ctrl+O, Enter, Ctrl+X):
 
 ```ini
-VIMEO_TOKEN=...
-GOOGLE_SHEETS_URL=...
+# --- secrets ---
+VIMEO_TOKEN=
+GOOGLE_SHEETS_URL=
+ANTHROPIC_API_KEY=
+# generate with: openssl rand -hex 32
+ADMIN_TOKEN=
+
+# --- server ---
 DATABASE_PATH=/var/lib/lastro/lastro.db
-ALLOWED_ORIGINS=https://lastro.net        # the frontend's address(es), comma separated
+# exact frontend addresses, comma separated, no trailing slash
+ALLOWED_ORIGINS=https://lastro.net,https://www.lastro.net,https://YOUR-PROJECT.vercel.app
 TRUST_PROXY_HOPS=1
-ADMIN_TOKEN=<long random string>          # e.g. output of: openssl rand -hex 32
-RUN_SCHEDULER=1
+ENABLE_EXPLORE_PAGE=0
 
+# --- models ---
 LLM_PROVIDER=anthropic
-ANTHROPIC_API_KEY=sk-ant-...
-ANTHROPIC_MODEL=claude-sonnet-5-5
 ANTHROPIC_SEARCH_MODEL=claude-haiku-5-5
-ANSWER_WORKERS=4
-
 OLLAMA_EMBED_URL=http://localhost:11434/api/embed
 ```
 
-Do not set `MAX_CONCURRENT_GENERATIONS`. It already matches `ANSWER_WORKERS`, and a lower value makes the answer workers wait for each other.
+Everything else uses the defaults in the code: `ANTHROPIC_MODEL=claude-sonnet-5-5`, `ANTHROPIC_EFFORT=low`, `ANSWER_WORKERS=4`, `ANSWER_QUEUE_MAX=20`, `RUN_SCHEDULER=1`. Add a line only to change one of them. Do not set `MAX_CONCURRENT_GENERATIONS`: it already matches `ANSWER_WORKERS`, and a lower value makes the answer workers wait for each other.
 
 Protect the file, since it holds the API key:
 
