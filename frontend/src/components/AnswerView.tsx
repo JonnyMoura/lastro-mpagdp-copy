@@ -1,21 +1,20 @@
 import type { ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 
-import PageHeader, { PAGE_SHELL } from "../components/PageHeader";
-import VideoCover from "../components/VideoCover";
-import LoadingState from "../components/LoadingState";
-import { useContentReady } from "../composables/usePageTransition";
+import VideoCover from "./VideoCover";
 import { useAsk } from "../composables/useAsk";
-import { useChat } from "../composables/useChat";
 import { categoryColor } from "../data/categories";
+import {
+  answerCategories,
+  answerPeople,
+  padCount,
+  unique,
+} from "../data/questionFacts";
 
 type Mark =
   | { start: number; end: number; type: "search"; text: string }
   | { start: number; end: number; type: "video"; video: AnswerVideo };
 
-const unique = (list: string[]) => [...new Set(list)];
-
-// [first sentence, rest, index in text where rest starts]
 const splitFirstSentence = (text: string): [string, string, number] => {
   const match = text.match(/^([\s\S]+?[.!?]["”]?)\s+(?=[A-ZÀ-Ú"«])/);
   return match
@@ -23,14 +22,9 @@ const splitFirstSentence = (text: string): [string, string, number] => {
     : [text, "", text.length];
 };
 
-const padCount = (n: number) => String(n).padStart(2, "0");
-
 const videoTitle = (video: AnswerVideo) =>
   video.label ? `${video.title} · ${video.label}` : video.title;
 
-// Video marks come from the exact link positions the backend sends (several
-// videos can share a title); people/places are found by text, never on top
-// of a video mark.
 function findMarks(
   text: string,
   offset: number,
@@ -50,84 +44,32 @@ function findMarks(
   const videoMarks = [...marks];
   const free = (start: number, end: number) =>
     videoMarks.every((m) => end <= m.start || start >= m.end);
-  const addAll = (
-    needle: string,
-    make: (start: number, end: number) => Mark,
-  ) => {
-    let at = text.indexOf(needle);
-    while (at >= 0) {
-      marks.push(make(at, at + needle.length));
-      at = text.indexOf(needle, at + needle.length);
-    }
-  };
 
-  searches.forEach((search) =>
-    addAll(search, (start, end) => ({
-      start,
-      end,
-      type: "search",
-      text: search,
-    })),
-  );
-  const kept = marks.filter(
-    (mark) => mark.type === "video" || free(mark.start, mark.end),
-  );
-  marks.length = 0;
-  marks.push(...kept);
+  searches.forEach((search) => {
+    let at = text.indexOf(search);
+    while (at >= 0) {
+      const end = at + search.length;
+      if (free(at, end)) {
+        marks.push({ start: at, end, type: "search", text: search });
+      }
+      at = text.indexOf(search, end);
+    }
+  });
 
   marks.sort((a, b) => a.start - b.start || b.end - a.end);
   return marks.filter((mark, i) => i === 0 || mark.start >= marks[i - 1].end);
 }
 
-const answerLoadingMessages = [
-  ["A", "consultar", "o", "arquivo..."],
-  ["A", "escrever", "a", "resposta..."],
-  ["Já", "não", "falta", "muito..."],
-  ["Só", "mais", "um", "pouco..."],
-];
+interface AnswerViewProps {
+  answer: Answer;
+}
 
-const Answer: React.FC = () => {
-  useContentReady(true);
-  const { id } = useParams();
-  const { answers } = useChat();
-  const job = id ? answers[id] : undefined;
-
-  if (job?.status === "done" && job.result) {
-    return <AnswerView answer={job.result} />;
-  }
-
-  return (
-    <div className={PAGE_SHELL}>
-      <PageHeader
-        label="Pergunta"
-        title={job?.question ?? "Pergunta indisponível"}
-        subtitle={
-          !job
-            ? "Esta pergunta já não está disponível: a sessão terminou."
-            : job.status === "error"
-              ? job.error
-              : undefined
-        }
-      />
-      {job && job.status !== "error" && (
-        <LoadingState
-          messages={
-            job.status === "queued" && (job.position ?? 0) > 1
-              ? [["Na", "fila,", "posição", `${job.position}...`]]
-              : answerLoadingMessages
-          }
-        />
-      )}
-    </div>
-  );
-};
-
-const AnswerView: React.FC<{ answer: Answer }> = ({ answer }) => {
+const AnswerView: React.FC<AnswerViewProps> = ({ answer }) => {
   const { ask, canAsk } = useAsk();
-  const { question, paragraphs, videos, followUps } = answer;
+  const { paragraphs, videos, followUps } = answer;
   const videosById = Object.fromEntries(videos.map((v) => [v.id, v]));
 
-  const people = unique(videos.map((v) => v.author).filter(Boolean));
+  const people = answerPeople(videos);
   const places = unique(
     videos
       .flatMap((v) => [
@@ -137,12 +79,7 @@ const AnswerView: React.FC<{ answer: Answer }> = ({ answer }) => {
       .filter((p): p is string => !!p),
   );
 
-  const categories = Object.entries(
-    videos.reduce<Record<string, number>>((acc, v) => {
-      acc[v.category] = (acc[v.category] || 0) + 1;
-      return acc;
-    }, {}),
-  ).sort((a, b) => b[1] - a[1]);
+  const categories = answerCategories(videos);
 
   const renderText = (
     text: string,
@@ -152,55 +89,50 @@ const AnswerView: React.FC<{ answer: Answer }> = ({ answer }) => {
     const nodes: ReactNode[] = [];
     let position = 0;
 
-    findMarks(text, offset, links, videosById, [...people, ...places]).forEach((mark, i) => {
-      if (mark.start > position) nodes.push(text.slice(position, mark.start));
-      const word = text.slice(mark.start, mark.end);
-      const punctuation =
-        text.slice(mark.end).match(/^[,.;:!?"”)]+/)?.[0] ?? "";
+    findMarks(text, offset, links, videosById, [...people, ...places]).forEach(
+      (mark, i) => {
+        if (mark.start > position) nodes.push(text.slice(position, mark.start));
+        const word = text.slice(mark.start, mark.end);
+        const punctuation =
+          text.slice(mark.end).match(/^[,.;:!?"”)]+/)?.[0] ?? "";
 
-      nodes.push(
-        <span key={i} className={punctuation ? "whitespace-nowrap" : undefined}>
-          {mark.type === "search" ? (
-            <button
-              type="button"
-              onClick={() => ask(mark.text)}
-              disabled={!canAsk}
-              className="inline p-0 text-left text-white hover:underline underline-offset-[3px] decoration-1 cursor-pointer disabled:cursor-wait"
-            >
-              {word}
-            </button>
-          ) : (
-            <Link
-              to={`/projetos/${mark.video.id}`}
-              className="hover:underline underline-offset-[3px] decoration-1"
-              style={{ color: categoryColor(mark.video.category) }}
-            >
-              {word}
-            </Link>
-          )}
-          {punctuation}
-        </span>,
-      );
+        nodes.push(
+          <span
+            key={i}
+            className={punctuation ? "whitespace-nowrap" : undefined}
+          >
+            {mark.type === "search" ? (
+              <button
+                type="button"
+                onClick={() => ask(mark.text)}
+                disabled={!canAsk}
+                className="inline p-0 text-left text-white hover:underline underline-offset-[3px] decoration-1 cursor-pointer disabled:cursor-wait"
+              >
+                {word}
+              </button>
+            ) : (
+              <Link
+                to={`/projetos/${mark.video.id}`}
+                className="hover:underline underline-offset-[3px] decoration-1"
+                style={{ color: categoryColor(mark.video.category) }}
+              >
+                {word}
+              </Link>
+            )}
+            {punctuation}
+          </span>,
+        );
 
-      position = mark.end + punctuation.length;
-    });
+        position = mark.end + punctuation.length;
+      },
+    );
 
     if (position < text.length) nodes.push(text.slice(position));
     return nodes;
   };
 
   return (
-    <div className={PAGE_SHELL}>
-      <PageHeader
-        label="Pergunta"
-        title={question}
-        facts={[
-          ["Vídeos citados", padCount(videos.length)],
-          ["Vozes", padCount(people.length)],
-          ["Categorias do arquivo", padCount(categories.length)],
-        ]}
-      />
-
+    <>
       <section className="flex flex-col gap-2.5 pb-10">
         <div className="flex h-2.5 w-full">
           {categories.map(([name, count]) => (
@@ -350,8 +282,8 @@ const AnswerView: React.FC<{ answer: Answer }> = ({ answer }) => {
           ))}
         </ul>
       </section>
-    </div>
+    </>
   );
 };
 
-export default Answer;
+export default AnswerView;

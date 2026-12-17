@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import gsap from "gsap";
 
+import AnswerView from "../components/AnswerView";
 import CookiePopup from "../components/CookiePopup";
-import ProjectBlock from "../components/ProjectBlock";
 import LoadingState from "../components/LoadingState";
+import { PAGE_SHELL } from "../components/PageHeader";
+import SearchResults from "../components/SearchResults";
+import { answerFacts, searchFacts } from "../data/questionFacts";
 import { useChat } from "../composables/useChat";
 import { useContentReady } from "../composables/usePageTransition";
 import { getRandomProjects } from "../requests/requests";
@@ -17,75 +18,135 @@ const searchLoadingMessages = [
   ["A", "finalizar..."],
 ];
 
-// "Perguntar" item (the list markup used across the site), pointing at the
-// model answer started with this message's prompt.
-const AnswerLinks: React.FC<{
-  msg: ChatMessage;
-  onOpen: (id: string) => void;
-}> = ({ msg, onOpen }) => {
-  if (msg.answerError) {
-    return (
-      <div className="p-6 rounded-xl border border-red-500/30 bg-red-500/5 mt-2">
-        <p className="text-body-1 text-color-1 mb-2">{msg.prompt}</p>
-        <p className="text-note-3 text-red-500">{msg.answerError}</p>
-      </div>
+const answerLoadingMessages = [
+  ["A", "consultar", "o", "arquivo..."],
+  ["A", "escrever", "a", "resposta..."],
+  ["Já", "não", "falta", "muito..."],
+  ["Só", "mais", "um", "pouco..."],
+];
+
+const SERVER_ERROR =
+  "Não foi possível comunicar com o servidor. Tente novamente mais tarde.";
+
+const startDescriptions = [
+  "Um ponto de partida",
+  "Apenas o começo",
+  "Vai um empurrão?",
+];
+
+const messageKey = (message: ChatMessage, idx: number) => message.id ?? idx;
+
+const messageLabel = (message: ChatMessage, idx: number) =>
+  `Pesquisa ${String(messageKey(message, idx) + 1).padStart(2, "0")}`;
+
+const Collapse = ({
+  open,
+  children,
+}: {
+  open: boolean;
+  children: React.ReactNode;
+}) => (
+  <div
+    inert={!open}
+    className={`grid transition-[grid-template-rows,opacity] duration-500 ease-in-out motion-reduce:transition-none ${
+      open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+    }`}
+  >
+    <div className="min-h-0 overflow-x-visible overflow-y-clip">{children}</div>
+  </div>
+);
+
+const QuestionTitle = ({ open, text }: { open: boolean; text: string }) => {
+  const ref = useRef<HTMLHeadingElement>(null);
+  const last = useRef<{ left: number; top: number; open: boolean } | null>(
+    null,
+  );
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const next = { left: el.offsetLeft, top: el.offsetTop, open };
+    const prev = last.current;
+    last.current = next;
+    if (
+      !prev ||
+      prev.open === open ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
+      return;
+    el.animate(
+      [
+        {
+          transform: `translate(${prev.left - next.left}px, ${prev.top - next.top}px)`,
+        },
+        { transform: "none" },
+      ],
+      { duration: 500, easing: "ease-in-out" },
     );
-  }
-  if (!msg.answerId) return null;
+  }, [open]);
+
   return (
-    <div className="max-w-[860px] flex flex-col gap-4 pt-6 pb-6">
-      <span className="font-mono-regular text-xs uppercase tracking-[0.1em] text-color-2">
-        Perguntar
-      </span>
-      <ul className="border-b border-color-2/25">
-        <li className="border-t border-color-2/25">
-          <button
-            type="button"
-            onClick={() => onOpen(msg.answerId!)}
-            className="group w-full flex items-center gap-4 md:gap-6 py-4 text-left cursor-pointer"
-          >
-            <span className="flex-1 font-regular text-xl md:text-2xl leading-[1.35] tracking-[-0.01em] text-color-1 group-hover:underline underline-offset-4 decoration-1">
-              {msg.prompt}
-            </span>
-            <span className="font-mono-regular text-base text-color-1 transition-transform duration-150 group-hover:translate-x-1">
-              →
-            </span>
-          </button>
-        </li>
-      </ul>
-    </div>
+    <h2
+      ref={ref}
+      className={`min-w-0 origin-top-left transition-[font-size,line-height,letter-spacing,color,padding] duration-500 ease-in-out motion-reduce:transition-none ${
+        open
+          ? "col-start-1 col-span-full lg:col-span-2 row-start-2 pt-4 font-bold text-[2.5rem] md:text-6xl xl:text-[76px] leading-[0.94] tracking-[-0.045em] text-color-1 break-words"
+          : "col-start-1 col-span-full row-start-2 pt-2 pb-4 pointer-events-none truncate font-regular text-lg md:text-2xl leading-[1.35] tracking-[-0.01em] text-color-1/70 peer-hover:text-color-1"
+      }`}
+    >
+      {text}
+    </h2>
   );
 };
 
+const Facts = ({
+  open,
+  facts,
+}: {
+  open: boolean;
+  facts: [string, string][];
+}) => (
+  <dl
+    className={`col-span-full row-start-3 lg:col-span-1 lg:col-start-3 lg:row-start-2 flex flex-wrap lg:flex-col lg:flex-nowrap gap-x-6 gap-y-3 lg:gap-3.5 lg:mt-4 lg:w-[260px] lg:pl-6 lg:border-l border-color-2/25 overflow-hidden transition-[max-height,opacity,padding] duration-500 ease-in-out motion-reduce:transition-none ${
+      open ? "max-h-80 pt-8 lg:pt-0 opacity-100" : "max-h-0 pt-0 opacity-0"
+    }`}
+  >
+    {facts.map(([label, value]) => (
+      <div key={label} className="flex flex-col gap-1">
+        <dt className="font-mono-regular text-[11px] uppercase tracking-[0.06em] text-color-2">
+          {label}
+        </dt>
+        <dd className="font-regular text-base leading-[1.4] text-color-1">
+          {value}
+        </dd>
+      </div>
+    ))}
+  </dl>
+);
+
 const Explore: React.FC = () => {
-  const { messages, isLoading, addMessage } = useChat();
-  const navigate = useNavigate();
-  const openAnswer = (id: string) => navigate(`/pergunta/${id}`);
+  const { messages, isLoading, addMessage, answers } = useChat();
+  const [openKey, setOpenKey] = useState<number | null>(() =>
+    messages.length
+      ? messageKey(messages[messages.length - 1], messages.length - 1)
+      : null,
+  );
+  const messageRefs = useRef<Record<number, HTMLElement | null>>({});
+  const loadingRef = useRef<HTMLDivElement | null>(null);
+  const lastCount = useRef(messages.length);
 
   useContentReady(true);
-  const [headerHeights, setHeaderHeights] = useState<Record<number, number>>(
-    {},
-  );
-  const headerRefs = useRef<Record<number, HTMLDivElement | null>>({});
-  const searchResultRefs = useRef<Record<number, HTMLDivElement | null>>({});
-  const projectBlockRefs = useRef<Record<string, HTMLDivElement | null>>({});
-  const loadingRef = useRef<HTMLDivElement | null>(null);
-  const animatedMessageIds = useRef<Set<number>>(new Set());
 
   const handleStartExploring = async () => {
     try {
       const randomProjects = await getRandomProjects(100);
-      const descriptions = [
-        "Um ponto de partida",
-        "Apenas o começo",
-        "Vai um empurrão?",
-      ];
-      const randomDescription =
-        descriptions[Math.floor(Math.random() * descriptions.length)];
-
       addMessage({
         prompt: "começar a explorar",
-        descriptions: [randomDescription],
+        descriptions: [
+          startDescriptions[
+            Math.floor(Math.random() * startDescriptions.length)
+          ],
+        ],
         results: [randomProjects as Projects],
       });
     } catch (error) {
@@ -93,203 +154,141 @@ const Explore: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    // Clear animation tracking when messages are cleared
-    if (messages.length === 0) {
-      animatedMessageIds.current.clear();
-    }
+  const toggle = (key: number) => {
+    setOpenKey((current) => (current === key ? null : key));
+  };
 
-    const observer = new ResizeObserver((entries) => {
-      entries.forEach((entry) => {
-        const idx = parseInt(entry.target.getAttribute("data-idx") || "0");
-        setHeaderHeights((prev) => ({
-          ...prev,
-          [idx]: entry.target.clientHeight,
-        }));
+  useEffect(() => {
+    messageRefs.current[lastCount.current - 1]?.scrollIntoView({
+      behavior: "instant",
+      block: "start",
+    });
+  }, []);
+
+  useEffect(() => {
+    if (isLoading) {
+      setOpenKey(null);
+      loadingRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
       });
-    });
-
-    Object.values(headerRefs.current).forEach((ref) => {
-      if (ref) observer.observe(ref);
-    });
-
-    return () => observer.disconnect();
-  }, [messages.length]);
-
-  useEffect(() => {
-    if (isLoading && loadingRef.current) {
-      setTimeout(() => {
-        loadingRef.current?.scrollIntoView({
-          behavior: "smooth",
-          block: "center",
-        });
-      }, 300);
     }
   }, [isLoading]);
 
-  useLayoutEffect(() => {
-    if (messages.length === 0) return;
-    const latestIdx = messages.length - 1;
-    const latestMessage = messages[latestIdx];
-    const messageId = latestMessage.id ?? latestIdx;
-
-    // Check if this message has already been animated by its unique ID
-    if (animatedMessageIds.current.has(messageId)) return;
-
-    const searchResultEl = searchResultRefs.current[latestIdx];
-    if (!searchResultEl) return;
-
-    // Mark this message ID as animated
-    animatedMessageIds.current.add(messageId);
-
-    const header = searchResultEl.querySelector("[data-search-header]");
-    const blocks = searchResultEl.querySelectorAll("[data-project-block]");
-
-    const ctx = gsap.context(() => {
-      gsap.set([header, ...Array.from(blocks)], { opacity: 0, xPercent: 20 });
-
-      if (header) {
-        gsap.to(header, {
-          opacity: 1,
-          xPercent: 0,
-          duration: 1.2,
-          ease: "expo.out",
+  useEffect(() => {
+    if (messages.length > lastCount.current) {
+      const idx = messages.length - 1;
+      const key = messageKey(messages[idx], idx);
+      requestAnimationFrame(() => setOpenKey(key));
+      setTimeout(() => {
+        messageRefs.current[idx]?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
         });
-      }
+      }, 550);
+    }
+    if (messages.length === 0) setOpenKey(null);
+    lastCount.current = messages.length;
+  }, [messages]);
 
-      if (blocks.length > 0) {
-        gsap.to(blocks, {
-          opacity: 1,
-          xPercent: 0,
-          duration: 1.2,
-          stagger: 0.25,
-          ease: "expo.out",
-          delay: 0.2,
-        });
-      }
-    }, searchResultEl);
-
-    return () => ctx.revert();
-  }, [messages.length, messages]);
+  const isEmpty = messages.length === 0 && !isLoading;
 
   return (
-    <div className="grid-setup !pt-[var(--menu-height)] overflow-x-clip">
+    <div className={PAGE_SHELL}>
       <CookiePopup />
 
-      <div
-        className={`fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-center transition-opacity duration-250 ease-out z-0 ${
-          messages.length > 0 || isLoading
-            ? "opacity-0 pointer-events-none"
-            : "opacity-100"
-        }`}
-      >
-        <p className="text-body-1 text-color-1">
-          <span className="opacity-50">Escreva na barra de pesquisa ou </span>
-          <button
-            onClick={handleStartExploring}
-            className="text-color-1 opacity-50 hover:opacity-100 underline transition-opacity duration-300 cursor-pointer"
-          >
-            clique aqui
-          </button>
-          <span className="opacity-50"> para começar.</span>
-        </p>
-      </div>
-
-      <div className="relative">
-        {messages.map((msg, idx) => {
-          if (msg.results && msg.results.length > 0) {
-            return (
-              <div
-                key={idx}
-                ref={(el) => {
-                  searchResultRefs.current[idx] = el;
-                }}
-              >
-                <div
-                  ref={(el) => {
-                    headerRefs.current[idx] = el;
-                  }}
-                  data-idx={idx}
-                  data-search-header
-                  className="sticky top-[var(--menu-height)] bg-color-bg z-10 py-3"
-                >
-                  <div>
-                    <p className="text-note-3 uppercase">
-                      <span className="opacity-50">
-                        pesquisa #{(msg.id ?? idx) + 1}
-                        {msg.contextProject && <> — </>}
-                      </span>
-                      {msg.contextProject && (
-                        <button
-                          onClick={() =>
-                            navigate(`/projetos/${msg.contextProject!.id}`)
-                          }
-                          className="text-note-2 text-color-1 opacity-35 hover:opacity-100 transition-all duration-250 cursor-pointer text-left"
-                        >
-                          [a partir de {msg.contextProject.title} —{" "}
-                          {msg.contextProject.author}]
-                        </button>
-                      )}
-                    </p>
-                    <h2 className="text-body-1 mt-0.5 opacity-55">
-                      {msg.prompt}
-                    </h2>
-                    <span className="block h-px w-full bg-color-1 opacity-60 mt-2" />
-                  </div>
-                </div>
-
-                <AnswerLinks msg={msg} onOpen={openAnswer} />
-
-                {msg.results.map((projects, resultIdx) => {
-                  if (projects && projects.length > 0) {
-                    const title =
-                      msg.descriptions?.[resultIdx] ||
-                      msg.queries?.[resultIdx] ||
-                      msg.prompt;
-                    return (
-                      <div
-                        key={`${idx}-${resultIdx}`}
-                        data-project-block
-                        ref={(el) => {
-                          projectBlockRefs.current[`${idx}-${resultIdx}`] = el;
-                        }}
-                      >
-                        <ProjectBlock
-                          title={title}
-                          projects={projects}
-                          topOffset={headerHeights[idx] || 0}
-                        />
-                      </div>
-                    );
-                  }
-                  return null;
-                })}
-              </div>
-            );
-          }
-
-          // error fallback
-          return (
-            <div
-              key={idx}
-              className="p-6 rounded-xl border border-red-500/30 bg-red-500/5 mt-2"
+      {isEmpty && (
+        <div className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-center z-0">
+          <p className="text-body-1 text-color-1">
+            <span className="opacity-50">Escreva na barra de pesquisa ou </span>
+            <button
+              onClick={handleStartExploring}
+              className="text-color-1 opacity-50 hover:opacity-100 underline transition-opacity duration-300 cursor-pointer"
             >
-              <p className="text-body-1 text-color-1 mb-2">{msg.prompt}</p>
-              <p className="text-note-3 text-red-500">
-                Não foi possível comunicar com o servidor. Tente novamente mais
-                tarde.
-              </p>
-              {msg.answerId && <AnswerLinks msg={msg} onOpen={openAnswer} />}
-            </div>
-          );
-        })}
+              clique aqui
+            </button>
+            <span className="opacity-50"> para começar.</span>
+          </p>
+        </div>
+      )}
 
-        {isLoading && (
-          <div ref={loadingRef}>
-            <LoadingState messages={searchLoadingMessages} />
-          </div>
-        )}
-      </div>
+      {messages.map((message, idx) => {
+        const key = messageKey(message, idx);
+        const isOpen = openKey === key;
+        const label = messageLabel(message, idx);
+        const hasResults = !!message.results && message.results.length > 0;
+        const job = message.answerId ? answers[message.answerId] : undefined;
+        const answer = job?.status === "done" ? job.result : undefined;
+        const isWriting = job?.status === "queued" || job?.status === "running";
+        const error =
+          message.answerError ||
+          (job?.status === "error" ? job.error || SERVER_ERROR : undefined);
+        const facts = answer
+          ? answerFacts(answer)
+          : !message.answerId && hasResults
+            ? searchFacts(message)
+            : [];
+
+        return (
+          <article
+            key={key}
+            ref={(el) => {
+              messageRefs.current[idx] = el;
+            }}
+            className={`scroll-mt-[calc(var(--menu-height)+2.5rem-16px)] md:scroll-mt-[calc(var(--menu-height)+4rem-16px)] ${
+              idx > 0 ? "border-t border-color-2/25" : "-mt-4"
+            }`}
+          >
+            <div className="relative grid grid-cols-[100px_1fr_auto] md:grid-cols-[120px_1fr_auto] gap-x-4 md:gap-x-6">
+              <button
+                type="button"
+                onClick={() => toggle(key)}
+                aria-expanded={isOpen}
+                aria-label={`${label}: ${message.prompt}`}
+                className={`peer col-span-full row-start-1 cursor-pointer ${isOpen ? "" : "row-span-2"}`}
+              />
+              <span className="col-start-1 row-start-1 h-8 pt-4 flex items-center pointer-events-none font-mono-regular text-xs uppercase tracking-[0.1em] text-color-2">
+                {label}
+              </span>
+              <QuestionTitle open={isOpen} text={message.prompt} />
+              <span className="col-start-3 row-start-1 h-8 pt-4 w-4 justify-self-end flex items-center justify-center pointer-events-none font-mono-regular text-xl text-color-1">
+                {isOpen ? "−" : "+"}
+              </span>
+              <Facts open={isOpen} facts={facts} />
+            </div>
+            <Collapse open={isOpen}>
+              <div className="pt-9 pb-10">
+                {answer ? (
+                  <AnswerView answer={answer} />
+                ) : isWriting ? (
+                  <LoadingState
+                    messages={
+                      job?.status === "queued" && (job.position ?? 0) > 1
+                        ? [["Na", "fila,", "posição", `${job.position}...`]]
+                        : answerLoadingMessages
+                    }
+                  />
+                ) : !message.answerId && !error && hasResults ? (
+                  <SearchResults message={message} />
+                ) : (
+                  <p className="font-regular text-sm text-color-2">
+                    {error || SERVER_ERROR}
+                  </p>
+                )}
+              </div>
+            </Collapse>
+          </article>
+        );
+      })}
+
+      {isLoading && (
+        <div
+          ref={loadingRef}
+          className={messages.length ? "border-t border-color-2/25" : ""}
+        >
+          <LoadingState messages={searchLoadingMessages} />
+        </div>
+      )}
     </div>
   );
 };

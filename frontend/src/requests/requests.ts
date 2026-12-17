@@ -16,6 +16,10 @@ export async function getRandomProjects(count: number) {
   return await getRequest(`/random-projects/${count}`);
 }
 
+export async function getProjectCount() {
+  return await getRequest<{ project_count: number }>("/project-count");
+}
+
 export async function sendQuery(data: {
   cookieConsent: boolean;
   userIp: string;
