@@ -168,7 +168,7 @@ http://45.136.71.59 {
 **Option 2: domain name (HTTPS is automatic).** The domain's DNS A record must point to the server first.
 
 ```caddy
-server.lastro.net {
+lastrotest.vps.webdock.cloud {
     encode zstd gzip
     reverse_proxy 127.0.0.1:8000
 
@@ -230,7 +230,7 @@ The frontend is built with the backend's address baked in. You need Node.js 18 o
 ```bash
 cd frontend
 npm ci
-VITE_API_URL=https://server.lastro.net/ npm run build     # output in frontend/dist/
+VITE_API_URL=https://lastrotest.vps.webdock.cloud/ npm run build     # output in frontend/dist/
 ```
 
 - Always pass `VITE_API_URL` on the command line. On the development machine, `frontend/.env.local` points to `http://127.0.0.1:5000/`, and a build without the variable would send visitors' browsers to their own computer.

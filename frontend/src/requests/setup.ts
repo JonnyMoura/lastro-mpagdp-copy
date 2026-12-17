@@ -3,7 +3,7 @@ import type { AxiosInstance } from "axios";
 
 const api: AxiosInstance = axios.create({
   // baseURL: "http://127.0.0.1:5000",
-  baseURL: import.meta.env.VITE_API_URL || "https://server.lastro.net/",
+  baseURL: import.meta.env.VITE_API_URL || "https://lastrotest.vps.webdock.cloud/",
   headers: {
     "Content-Type": "application/json",
   },
