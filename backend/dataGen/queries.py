@@ -9,6 +9,7 @@ from ai.llm.setup import (
     MODEL_NAME, OLLAMA_CHAT_URL, OLLAMA_KEEP_ALIVE, OLLAMA_NUM_CTX, queryLLM,
 )
 from dataGen.queryFallback import applyFallback
+from ai.llm import claude
 import requests
 import random
 import logging
@@ -50,6 +51,17 @@ def detectContextualIntent(prompt):
     - field: 'category', 'author', 'location', 'date', or None
     - operator: 'equal', 'different', or None
     """
+    if claude.using_claude():
+        try:
+            output, _ = claude.complete(
+                prompt, system=CONTEXT_INTENT_SYSTEM_PROMPT, max_tokens=1024,
+                model=claude.ANTHROPIC_SEARCH_MODEL, purpose='router',
+            )
+        except claude.ClaudeError as exc:
+            logger.warning("Claude contextual-intent classification failed: %s", exc)
+            return (None, None)
+        return _parse_intent(output.strip().lower())
+
     try:
         response = requests.post(
             OLLAMA_CHAT_URL,
@@ -76,13 +88,23 @@ def detectContextualIntent(prompt):
     except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
         logger.warning("Qwen contextual-intent classification failed: %s", exc)
         return (None, None)
+    return _parse_intent(output)
 
+
+_INTENT_RE = r'(author|category|location|date|instruments)-(equal|different)|none-none'
+
+
+def _parse_intent(output):
+    # exact label expected; a model that adds a word around it still counts
+    match = re.fullmatch(_INTENT_RE, output) or re.search(_INTENT_RE, output)
+    if match:
+        output = match.group(0)
     match = re.fullmatch(
         r'(author|category|location|date|instruments)-(equal|different)|none-none',
         output,
     )
     if not match:
-        logger.warning("Qwen returned an invalid contextual-intent label: %r", output)
+        logger.warning("Model returned an invalid contextual-intent label: %r", output)
         return (None, None)
     if output == 'none-none':
         return (None, None)

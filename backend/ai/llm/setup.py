@@ -5,6 +5,8 @@ from dotenv import load_dotenv
 import os
 import re
 
+from ai.llm import claude
+
 load_dotenv()
 
 # ==================================================
@@ -34,7 +36,25 @@ or queries for tables other than projects.
 Available fields: title, author, category, date, location, instruments,
 direction, sound, production, support, assistance, research, keywords.
 Use LIKE '%value%' for text fields and preserve exact author names. Group OR
-conditions in parentheses when combined with AND. For dates before/after use
+conditions in parentheses when combined with AND.
+
+What the fields hold:
+- author is the performer (person or group); search a person's name in author
+  OR title.
+- location is "terra, concelho, distrito" (e.g. 'Ourique, Beja'). Regions
+  (Minho, Alentejo, Trás-os-Montes, Beira, Algarve, Ribatejo, Douro) appear only
+  in keywords, so search a region in keywords OR location.
+- category is one of: Música narrativa, Música instrumental, Música
+  secular/festiva/comunidade, Poesia, Dança, Música para dança, História de
+  vida, Música sacro-profana, Música de trabalho, Religião, História,
+  Filmes/Docs., Música infantil, Paisagem Sonora, Artesanato, Gastronomia,
+  Entrevista. Map the topic to the closest one (doces, receitas, comida ->
+  Gastronomia).
+- keywords is a comma list of genres, instruments, people and places.
+Split a multi-word topic into its key words and match each one separately in
+title, category or keywords, using a short stem so inflections also match
+('%alentej%' for alentejano/alentejanos, '%cant%' for cantar/cantares).
+Words such as vídeo, vídeos, projeto or projetos are not filters. For dates before/after use
 date < or date > 'YYYY-MM-DD'; a year uses date LIKE '%YYYY%'. For newest or
 oldest items use ORDER BY date DESC or ASC LIMIT 1.
 
@@ -47,6 +67,8 @@ RESET: fado -> DESC: Projetos de fado
 QUERY: SELECT * FROM projects WHERE title LIKE '%fado%' OR category LIKE '%fado%'
 RESET: dança antes de 2024 -> DESC: Dança publicada antes de 2024
 QUERY: SELECT * FROM projects WHERE category LIKE '%dança%' AND date < '2024-01-01'
+RESET: cantares alentejanos -> DESC: Cantares do Alentejo
+QUERY: SELECT * FROM projects WHERE (title LIKE '%cant%' OR keywords LIKE '%cant%') AND (keywords LIKE '%alentej%' OR location LIKE '%alentej%')
 """
 
 MERGE_CONNECTORS = {'e', 'com', 'em', 'de', 'na', 'no', 'do', 'da', 'à', 'ao', 'sem', 'que'}
@@ -97,6 +119,13 @@ def queryLLM(currentPrompt, previousQueries):
     # print(f"DEBUG ACTION: {action}")
     # print(f"DEBUG PROMPT INJECTED:\n{formattedPrompt}")
 
+    if claude.using_claude():
+        answer, _ = claude.complete(
+            formattedPrompt, system=SQL_SYSTEM_PROMPT, max_tokens=2048,
+            model=claude.ANTHROPIC_SEARCH_MODEL, purpose='search-query',
+        )
+        return _validate_queries(answer)
+
     try:
         response = requests.post(
             OLLAMA_CHAT_URL,
@@ -127,13 +156,16 @@ def queryLLM(currentPrompt, previousQueries):
     answer = payload.get('message', {}).get('content') if isinstance(payload, dict) else None
     if not isinstance(answer, str) or not answer.strip():
         raise RuntimeError("Qwen returned no query-generation content.")
+    return _validate_queries(answer)
 
+
+def _validate_queries(answer):
     # same tolerant tag syntax as dataGen.queries.stripQueries (markdown bold,
     # backticks, any case). This check is defence in depth only: the SQL runs
     # on a read-only connection whose authorizer allows reads of projects only.
     queries = re.findall(r'(?im)^[\s*`_]*QUERY[\s*`_]*:[\s*`_]*(.+?)\s*$', answer)
     if not queries:
-        raise ValueError("Qwen output did not contain a QUERY: SELECT line.")
+        raise ValueError("Model output did not contain a QUERY: SELECT line.")
     for query in queries:
         statement = query.strip().strip('`').strip().rstrip(';').strip()
         if (
@@ -142,6 +174,6 @@ def queryLLM(currentPrompt, previousQueries):
             or ';' in statement
             or re.search(r'--|/\*|\*/', statement)
         ):
-            raise ValueError("Qwen generated SQL outside the allowed SELECT projects format.")
+            raise ValueError("Model generated SQL outside the allowed SELECT projects format.")
 
     return answer
