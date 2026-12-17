@@ -216,14 +216,22 @@ const About: React.FC = () => {
               className="hover:text-color-1 hover:underline underline-offset-2"
             >
               Thomas Fresco
-            </a>{" "}
-            e{" "}
+            </a>
+            ,{" "}
             <a
-              href="https://fabiogouveia.pt/"
+              href="https://www.instagram.com/gouveiafab/"
               target="_blank"
               className="hover:text-color-1 hover:underline underline-offset-2"
             >
               Fábio Gouveia
+            </a>{" "}
+            e{" "}
+            <a
+              href="https://www.linkedin.com/in/jo%C3%A3o-moura-7428b1291/"
+              target="_blank"
+              className="hover:text-color-1 hover:underline underline-offset-2"
+            >
+              João Moura
             </a>
             .
           </p>
