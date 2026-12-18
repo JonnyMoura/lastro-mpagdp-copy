@@ -4,11 +4,11 @@ import AnswerView from "../components/AnswerView";
 import CookiePopup from "../components/CookiePopup";
 import LoadingState from "../components/LoadingState";
 import { PAGE_SHELL } from "../components/PageHeader";
-import SearchResults from "../components/SearchResults";
-import { answerFacts, searchFacts } from "../data/questionFacts";
+import { answerFacts } from "../data/questionFacts";
+import { SEARCH_SUGGESTIONS } from "../data/searchSuggestions";
+import { useAsk } from "../composables/useAsk";
 import { useChat } from "../composables/useChat";
 import { useContentReady } from "../composables/usePageTransition";
-import { getRandomProjects } from "../requests/requests";
 
 const searchLoadingMessages = [
   ["A", "procurar..."],
@@ -27,12 +27,6 @@ const answerLoadingMessages = [
 
 const SERVER_ERROR =
   "Não foi possível comunicar com o servidor. Tente novamente mais tarde.";
-
-const startDescriptions = [
-  "Um ponto de partida",
-  "Apenas o começo",
-  "Vai um empurrão?",
-];
 
 const messageKey = (message: ChatMessage, idx: number) => message.id ?? idx;
 
@@ -125,7 +119,9 @@ const Facts = ({
 );
 
 const Explore: React.FC = () => {
-  const { messages, isLoading, addMessage, answers } = useChat();
+  const { messages, isLoading, answers } = useChat();
+  const { ask, canAsk } = useAsk();
+  const isStarting = useRef(false);
   const [openKey, setOpenKey] = useState<number | null>(() =>
     messages.length
       ? messageKey(messages[messages.length - 1], messages.length - 1)
@@ -138,20 +134,12 @@ const Explore: React.FC = () => {
   useContentReady(true);
 
   const handleStartExploring = async () => {
-    try {
-      const randomProjects = await getRandomProjects(100);
-      addMessage({
-        prompt: "começar a explorar",
-        descriptions: [
-          startDescriptions[
-            Math.floor(Math.random() * startDescriptions.length)
-          ],
-        ],
-        results: [randomProjects as Projects],
-      });
-    } catch (error) {
-      console.error("Error fetching random projects:", error);
-    }
+    if (isStarting.current || !canAsk) return;
+    isStarting.current = true;
+    await ask(
+      SEARCH_SUGGESTIONS[Math.floor(Math.random() * SEARCH_SUGGESTIONS.length)],
+    );
+    isStarting.current = false;
   };
 
   const toggle = (key: number) => {
@@ -216,18 +204,13 @@ const Explore: React.FC = () => {
         const key = messageKey(message, idx);
         const isOpen = openKey === key;
         const label = messageLabel(message, idx);
-        const hasResults = !!message.results && message.results.length > 0;
         const job = message.answerId ? answers[message.answerId] : undefined;
         const answer = job?.status === "done" ? job.result : undefined;
         const isWriting = job?.status === "queued" || job?.status === "running";
         const error =
           message.answerError ||
           (job?.status === "error" ? job.error || SERVER_ERROR : undefined);
-        const facts = answer
-          ? answerFacts(answer)
-          : !message.answerId && hasResults
-            ? searchFacts(message)
-            : [];
+        const facts = answer ? answerFacts(answer) : [];
 
         return (
           <article
@@ -268,8 +251,6 @@ const Explore: React.FC = () => {
                         : answerLoadingMessages
                     }
                   />
-                ) : !message.answerId && !error && hasResults ? (
-                  <SearchResults message={message} />
                 ) : (
                   <p className="font-regular text-sm text-color-2">
                     {error || SERVER_ERROR}
