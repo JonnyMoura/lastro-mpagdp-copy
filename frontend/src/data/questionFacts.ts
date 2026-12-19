@@ -19,23 +19,3 @@ export const answerFacts = ({ videos }: Answer): [string, string][] => [
   ["Vozes", padCount(answerPeople(videos).length)],
   ["Categorias do arquivo", padCount(answerCategories(videos).length)],
 ];
-
-export const resultGroups = (message: ChatMessage) =>
-  (message.results ?? [])
-    .map((projects, idx) => ({
-      title:
-        message.descriptions?.[idx] || message.queries?.[idx] || message.prompt,
-      projects,
-    }))
-    .filter((group) => group.projects && group.projects.length > 0);
-
-export const searchFacts = (message: ChatMessage): [string, string][] => {
-  const groups = resultGroups(message);
-  return [
-    [
-      "Resultados",
-      String(groups.reduce((sum, group) => sum + group.projects.length, 0)),
-    ],
-    ["Grupos", String(groups.length)],
-  ];
-};

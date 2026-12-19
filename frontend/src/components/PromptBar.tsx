@@ -8,32 +8,11 @@ import { sendQuery } from "../requests/requests";
 import { BiSearch } from "react-icons/bi";
 import { AiOutlinePlus } from "react-icons/ai";
 import ClearHistoryPopup from "./ClearHistoryPopup";
+import { SEARCH_SUGGESTIONS } from "../data/searchSuggestions";
 
 const generalPlaceholders = [
   "Procure qualquer coisa...",
-  '\"Mostra-me um rapper de Trás-os-Montes\"',
-  '\"Voz como instrumento principal\"',
-  '\"Música feita com sintetizadores\"',
-  '\"Criação de som com ferramentas\"',
-  '\"Encontra poetas populares a falar sobre a morte\"',
-  '\"Viola braguesa no norte de Portugal\"',
-  '\"Música tocada com adufe em Lisboa\"',
-  '\"Instrumento adufe na Beira Baixa\"',
-  '\"Grupo infantil a cantar cante alentejano\"',
-  '\"Procura receitas tradicionais de Trás-os-Montes\"',
-  '\"Encontra um poeta do Baixo Alentejo\"',
-  '\"Religião na Beira Litoral\"',
-  '\"Grupo feminino a cantar uma música de trabalho com polifonia\"',
-  '\"Cover instrumental de música do Zeca Afonso\"',
-  '\"Fado na Beira Baixa\"',
-  '\"Danças da comunidade cigana\"',
-  '\"Encontra entrevista a construtor de instrumentos tradicionais\"',
-  '\"Tuna universitária música tradicional portuguesa\"',
-  '\"Músicas e danças da Ilha de São Miguel\"',
-  '\"Vídeos sobre o 25 de abril\"',
-  '\"Mostra-me o projeto mais antigo da base de dados\"',
-  '\"Encontra vídeos gravados no Festival Bons Sons\"',
-  '\"Projetos sem título\"',
+  ...SEARCH_SUGGESTIONS.map((suggestion) => `"${suggestion}"`),
 ];
 
 const projectPlaceholders = [
