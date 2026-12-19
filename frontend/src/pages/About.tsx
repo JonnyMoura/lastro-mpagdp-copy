@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import PageHeader, { PAGE_SHELL } from "../components/PageHeader";
 import { useContentReady } from "../composables/usePageTransition";
 import logoSvg from "../assets/logo.svg";
+import cisucSvg from "../assets/cisuc.svg";
 import lastroImg from "../assets/images/lastro.jpeg";
 import curaImg from "../assets/images/cura.jpg";
 
@@ -18,6 +19,14 @@ const MPAGDP_LINKS: [string, string][] = [
   ["O que é a MPAGDP?", "https://vimeo.com/470587297"],
   ["Qual o papel da MPAGDP?", "https://vimeo.com/509468023"],
   ["amusicaportuguesa@gmail.com", "mailto:amusicaportuguesa@gmail.com"],
+];
+
+const CREDITS: [string, string][] = [
+  ["Thomas Fresco", "https://thomasfresco.pt/"],
+  ["Fábio Gouveia", "https://www.instagram.com/gouveiafab/"],
+  ["João Moura", "https://www.linkedin.com/in/jo%C3%A3o-moura-7428b1291/"],
+  ["Anastasia Kupchik", ""],
+  ["Pedro Martins", "https://www.cisuc.uc.pt/en/people/pedro-martins"],
 ];
 
 const LABEL =
@@ -68,6 +77,22 @@ const Body: React.FC<{ children: ReactNode }> = ({ children }) => (
     {children}
   </p>
 );
+
+const CreditLink: React.FC<{ name: string; href: string }> = ({
+  name,
+  href,
+}) =>
+  href ? (
+    <a
+      href={href}
+      target="_blank"
+      className="hover:text-color-1 hover:underline underline-offset-2"
+    >
+      {name}
+    </a>
+  ) : (
+    <span>{name}</span>
+  );
 
 const About: React.FC = () => {
   useContentReady(true);
@@ -195,7 +220,7 @@ const About: React.FC = () => {
         </ul>
       </Block>
 
-      <footer className="flex items-center gap-4 border-t border-color-2/25 pt-6">
+      <footer className="flex flex-wrap items-center gap-4 border-t border-color-2/25 pt-6">
         <a
           href="https://amusicaportuguesaagostardelapropria.org/"
           target="_blank"
@@ -210,32 +235,22 @@ const About: React.FC = () => {
           <p>2026. Todos os direitos reservados.</p>
           <p>
             Com ❤︎ por{" "}
-            <a
-              href="https://thomasfresco.pt/"
-              target="_blank"
-              className="hover:text-color-1 hover:underline underline-offset-2"
-            >
-              Thomas Fresco
-            </a>
-            ,{" "}
-            <a
-              href="https://www.instagram.com/gouveiafab/"
-              target="_blank"
-              className="hover:text-color-1 hover:underline underline-offset-2"
-            >
-              Fábio Gouveia
-            </a>{" "}
-            e{" "}
-            <a
-              href="https://www.linkedin.com/in/jo%C3%A3o-moura-7428b1291/"
-              target="_blank"
-              className="hover:text-color-1 hover:underline underline-offset-2"
-            >
-              João Moura
-            </a>
+            {CREDITS.map(([name, href], idx) => (
+              <span key={name}>
+                {idx > 0 && (idx === CREDITS.length - 1 ? " e " : ", ")}
+                <CreditLink name={name} href={href} />
+              </span>
+            ))}
             .
           </p>
         </div>
+        <a
+          href="https://www.cisuc.uc.pt/"
+          target="_blank"
+          className="sm:ml-auto"
+        >
+          <img src={cisucSvg} alt="CISUC" className="h-6 w-auto" />
+        </a>
       </footer>
     </div>
   );
